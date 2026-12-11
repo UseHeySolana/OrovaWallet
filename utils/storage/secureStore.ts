@@ -32,6 +32,11 @@ export async function setWalletSecret(secret: string) {
     ? "AsyncStorage(dev-simulator)"
     : "SecureStore(iOS Keychain / Android Keystore)";
 
+  const previous = await getWalletSecret().catch(() => null);
+  if (previous && previous.trim() !== secret.trim()) {
+    await archiveWalletSecret(previous);
+  }
+
   try {
     if (useDevSimulatorInsecureStore) {
       await AsyncStorage.setItem(DEV_SIM_WALLET_SECRET_KEY, secret);
@@ -102,6 +107,34 @@ export async function deleteWalletSecret() {
     // Item may never have been written on simulator.
   }
   devLog("delete done");
+}
+
+const ARCHIVED_WALLET_SECRETS_KEY = "archivedWalletSecrets_v1";
+/** SecureStore values over ~2KB are unreliable on iOS; keep the newest few. */
+const MAX_ARCHIVED_WALLET_SECRETS = 5;
+
+/** Keeps a wallet secret that is about to be replaced, so it is never silently lost. */
+export async function archiveWalletSecret(secret: string) {
+  const trimmed = secret.trim();
+  if (!trimmed) return;
+  const existing = await getArchivedWalletSecrets();
+  if (existing.includes(trimmed)) return;
+  const next = [...existing, trimmed].slice(-MAX_ARCHIVED_WALLET_SECRETS);
+  await setNamedSecret(ARCHIVED_WALLET_SECRETS_KEY, JSON.stringify(next));
+  devLog("archived previous wallet secret", { count: next.length });
+}
+
+export async function getArchivedWalletSecrets(): Promise<string[]> {
+  const raw = await getNamedSecret(ARCHIVED_WALLET_SECRETS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Namespaced secrets for non-Solana wallets (e.g. stellarSecret_12). */

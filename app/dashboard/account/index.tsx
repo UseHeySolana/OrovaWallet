@@ -27,8 +27,9 @@ import {
   CountrySelection,
   parseSmartContact,
 } from "@/utils/contact/smartContact";
-import { useGoogleDriveBackupActions } from "@/hooks/useGoogleDriveBackupActions";
-import PinConfirmModal from "@/components/backup/PinConfirmModal";
+import { useWalletBackupActions } from "@/hooks/useWalletBackupActions";
+import WalletBackupModals from "@/components/backup/WalletBackupModals";
+import { BACKUP_PROVIDER_LABEL } from "@/services/backup/walletBackupManager";
 import { isGoogleSignInConfigured } from "@/utils/google/googleConfig";
 import { logBackup } from "@/services/backup/backupLogger";
 import { useFocusEffect } from "expo-router";
@@ -79,22 +80,22 @@ export default function Account() {
   const needsEmail = userMissingBackupEmail(user);
   const hasEmail = Boolean(user?.email?.trim());
   const hasPhone = userHasMobileNumber(user);
+  const backupActions = useWalletBackupActions();
   const {
     refreshBackupMeta,
+    availableProviders,
     startBackup,
-    closePinModal,
-    confirmPin,
-    pinModalMode,
+    backupProvider,
     loadingAction,
     isBackedUp,
-  } = useGoogleDriveBackupActions();
+  } = backupActions;
 
   useFocusEffect(
     useCallback(() => {
       void refreshBackupMeta().then((meta) => {
         const currentUser = UserItem.getState().user;
-        if (currentUser && !currentUser.email?.trim() && meta?.googleEmail) {
-          setUser({ ...currentUser, email: meta.googleEmail });
+        if (currentUser && !currentUser.email?.trim() && meta.google?.googleEmail) {
+          setUser({ ...currentUser, email: meta.google.googleEmail });
         }
       });
       logBackup("Account screen opened", {
@@ -166,7 +167,7 @@ export default function Account() {
     setPendingEmail(trimmed);
     setOtpMode("email");
     setOtpOpen(true);
-    setToast("Verification code sent to your email", "success");
+    setToast("Verification code sent to your email. Check your spam folder if you don't see it.", "success");
   };
 
   const savePhone = async () => {
@@ -431,15 +432,36 @@ export default function Account() {
             )}
           </View>
 
-          {isGoogleSignInConfigured() ? (
-            <Buttons
-              text={isBackedUp ? "Back up again" : "Back up to Google Drive"}
-              onPress={startBackup}
-              type="primary"
-              buttonType="feedback"
-              loading={loadingAction && pinModalMode === "backup"}
-              className="rounded-full py-3"
-            />
+          {availableProviders.length > 0 ? (
+            <View className="bg-white dark:bg-accent rounded-2xl p-4 shadow-sm gap-y-3">
+              <View>
+                <CText
+                  style={{ fontFamily: "bold" }}
+                  className="text-base text-dark dark:text-white mb-1"
+                >
+                  Wallet backup
+                </CText>
+                <CText className="text-gray-500 dark:text-gray-400 text-sm">
+                  Your recovery phrase is encrypted with a backup password before it leaves
+                  this device. You need that password to restore on a new phone.
+                </CText>
+              </View>
+              {availableProviders.map((provider) => (
+                <Buttons
+                  key={provider}
+                  text={
+                    isBackedUp(provider)
+                      ? `Back up to ${BACKUP_PROVIDER_LABEL[provider]} again`
+                      : `Back up to ${BACKUP_PROVIDER_LABEL[provider]}`
+                  }
+                  onPress={() => startBackup(provider)}
+                  type={provider === availableProviders[0] ? "primary" : "secondary"}
+                  buttonType="feedback"
+                  loading={loadingAction && backupProvider === provider}
+                  className="rounded-full py-3"
+                />
+              ))}
+            </View>
           ) : null}
         </View>
       </ScrollView>
@@ -451,19 +473,11 @@ export default function Account() {
         hint={
           otpMode === "phone"
             ? "Your verification code has been sent to your WhatsApp number"
-            : "Your verification code has been sent to your email"
+            : "Your verification code has been sent to your email. Can't find it? Check your spam or junk folder."
         }
       />
 
-      <PinConfirmModal
-        visible={pinModalMode === "backup"}
-        title="Confirm your PIN"
-        subtitle="Enter your app PIN to encrypt the backup before uploading to Google Drive."
-        confirmLabel="Back up now"
-        loading={loadingAction}
-        onClose={closePinModal}
-        onConfirm={confirmPin}
-      />
+      <WalletBackupModals actions={backupActions} />
 
     </View>
   );

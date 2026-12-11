@@ -32,7 +32,7 @@ export default function SecretPhrase() {
 
         if (!result.success) {
           setToast(result.message, "error");
-          router.replace("/auth/username");
+          router.replace("/auth/login");
           return;
         }
 

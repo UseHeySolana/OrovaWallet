@@ -8,24 +8,34 @@ import IconLibrary from "@/utils/icons";
 interface WalletSheetTypes {
   open: boolean;
   onRestoreFromGoogle?: () => void;
+  onRestoreFromICloud?: () => void;
   /** Phone users without email + backup keep create / import until migrated. */
   showLegacyOptions?: boolean;
   onCreateWallet?: () => void;
+  /** Leaves this sheet for another sign-in instead of trapping the user here. */
+  onSwitchAccount?: () => void;
 }
 
 const WalletSheet = ({
   open,
   onRestoreFromGoogle,
+  onRestoreFromICloud,
   showLegacyOptions = false,
   onCreateWallet,
+  onSwitchAccount,
 }: WalletSheetTypes) => {
   if (!open) return null;
 
+  const cloudOptions = [onRestoreFromICloud, onRestoreFromGoogle].filter(Boolean).length;
   const snapHeight = showLegacyOptions
-    ? onRestoreFromGoogle
-      ? "78%"
-      : "70%"
-    : "52%";
+    ? cloudOptions === 2
+      ? "90%"
+      : cloudOptions === 1
+        ? "82%"
+        : "74%"
+    : cloudOptions === 2
+      ? "76%"
+      : "66%";
 
   return (
     <DragableSheet
@@ -37,8 +47,8 @@ const WalletSheet = ({
           </CText>
           {showLegacyOptions ? (
             <CText className="text-center text-gray-500 dark:text-gray-400 text-sm px-3">
-              Import your existing phrase, or connect email and back up to Google Drive
-              so you can restore on a new phone next time.
+              Import your existing phrase, or back up to iCloud or Google Drive so you can
+              restore on a new phone next time.
             </CText>
           ) : null}
           <View className="flex m-auto justify-center items-center py-2">
@@ -50,6 +60,27 @@ const WalletSheet = ({
             />
           </View>
           <View className="py-4 gap-y-4">
+            {onRestoreFromICloud ? (
+              <Pressable onPress={onRestoreFromICloud}>
+                <View className="flex flex-row justify-start items-center px-5 bg-grey dark:bg-accent2 py-3 rounded-full gap-x-3">
+                  <View className="bg-white dark:bg-accent rounded-full p-1">
+                    <IconLibrary.pluscircle />
+                  </View>
+                  <View>
+                    <CText
+                      style={{ fontFamily: "bold" }}
+                      className="text-primary text-[1.1rem] font-dmBold text-start"
+                    >
+                      Restore from iCloud
+                    </CText>
+                    <CText className="text-primary text-[1rem] text-start">
+                      Use your encrypted iCloud backup
+                    </CText>
+                  </View>
+                </View>
+              </Pressable>
+            ) : null}
+
             {onRestoreFromGoogle ? (
               <Pressable onPress={onRestoreFromGoogle}>
                 <View className="flex flex-row justify-start items-center px-5 bg-grey dark:bg-accent2 py-3 rounded-full gap-x-3">
@@ -71,27 +102,27 @@ const WalletSheet = ({
               </Pressable>
             ) : null}
 
+            <Pressable onPress={() => router.push("/auth/importphrase")}>
+              <View className="flex flex-row justify-start items-center px-5 bg-grey dark:bg-accent2 py-3 rounded-full gap-x-3">
+                <View className="bg-white dark:bg-accent rounded-full p-1">
+                  <IconLibrary.arrowdown />
+                </View>
+                <View>
+                  <CText
+                    style={{ fontFamily: "bold" }}
+                    className="text-primary text-[1.1rem] font-dmBold text-start"
+                  >
+                    Import with secret phrase
+                  </CText>
+                  <CText className="text-primary text-[1rem] text-start">
+                    Enter your recovery phrase manually
+                  </CText>
+                </View>
+              </View>
+            </Pressable>
+
             {showLegacyOptions ? (
               <>
-                <Pressable onPress={() => router.push("/auth/importphrase")}>
-                  <View className="flex flex-row justify-start items-center px-5 bg-grey dark:bg-accent2 py-3 rounded-full gap-x-3">
-                    <View className="bg-white dark:bg-accent rounded-full p-1">
-                      <IconLibrary.arrowdown />
-                    </View>
-                    <View>
-                      <CText
-                        style={{ fontFamily: "bold" }}
-                        className="text-primary text-[1.1rem] font-dmBold text-start"
-                      >
-                        Import with secret phrase
-                      </CText>
-                      <CText className="text-primary text-[1rem] text-start">
-                        Enter your recovery phrase manually
-                      </CText>
-                    </View>
-                  </View>
-                </Pressable>
-
                 <Pressable
                   onPress={() => {
                     if (onCreateWallet) {
@@ -119,10 +150,14 @@ const WalletSheet = ({
                   </View>
                 </Pressable>
               </>
-            ) : !onRestoreFromGoogle ? (
-              <CText className="text-center text-gray-500 dark:text-gray-400 px-4">
-                Sign in with Google to restore your wallet from an encrypted backup.
-              </CText>
+            ) : null}
+
+            {onSwitchAccount ? (
+              <Pressable onPress={onSwitchAccount} className="self-center py-1">
+                <CText className="text-center text-gray-500 dark:text-gray-400">
+                  Use a different account
+                </CText>
+              </Pressable>
             ) : null}
           </View>
         </View>

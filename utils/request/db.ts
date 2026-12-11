@@ -2,6 +2,28 @@ import WalletItem from "@/utils/store/wallet.store";
 import AppSettings from "@/utils/store/settingsstore.store";
 import { BASE_URL } from "@/utils/constant";
 import { getHeliusApiKey } from "@/services/rpcConfig";
+import { getSessionToken, rememberSessionToken } from "@/utils/auth/sessionToken";
+
+async function authHeader(): Promise<Record<string, string>> {
+  const token = await getSessionToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function readJson(response: Response): Promise<any> {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function networkErrorMessage(err: unknown): string {
+  return err instanceof TypeError && err.message?.includes("fetch")
+    ? "Cannot reach server. Check your connection and try again."
+    : err instanceof Error
+      ? err.message
+      : "Request failed";
+}
 
 /** Helius enhanced transactions API (cluster-specific; api.helius.xyz is mainnet-only). */
 function heliusEnhancedApiBaseForCluster(
@@ -28,6 +50,7 @@ const request = {
       method: "GET",
       headers: {
         "Content-Type": "application/json",
+        ...(await authHeader()),
       },
     });
     return response;
@@ -53,6 +76,7 @@ const request = {
         Accept: "*/*",
         // "User-Agent": "Thunder Client (https://www.thunderclient.com)",
         "Content-Type": "application/json",
+        ...(await authHeader()),
       },
       body: JSON.stringify(data),
     });
@@ -189,21 +213,38 @@ const registerUser = async (payload: {
   if (payload.apple_id_token) item.apple_id_token = payload.apple_id_token;
   if (payload.apple_id) item.apple_id = payload.apple_id;
 
-  const response = await request.postJson(item, "/v2/register-users");
-  if (!response.ok) {
-    const result = await response.json();
-    return {
-      status: false,
-      message: result.message,
-    };
+  try {
+    const response = await request.postJson(item, "/v2/register-users");
+    const result = await readJson(response);
+    if (!response.ok) {
+      return {
+        status: false as const,
+        message: result?.message || "Could not create account. Please try again.",
+        code: typeof result?.code === "string" ? (result.code as string) : undefined,
+        contactType:
+          result?.contact_type === "phone" || result?.contact_type === "email"
+            ? (result.contact_type as "phone" | "email")
+            : undefined,
+      };
+    }
+    await rememberSessionToken(result);
+    return { status: true as const, data: result };
+  } catch (err) {
+    return { status: false as const, message: networkErrorMessage(err) };
   }
-  return { status: true, data: await response.json() };
 };
 
-const checkUsernameAvailability = async (username: string) => {
+/** Pass the sign-up contact so the person's own abandoned attempt doesn't block the name. */
+const checkUsernameAvailability = async (
+  username: string,
+  contact?: { phone_number?: string; email?: string }
+) => {
   const url = "/v2/check-username";
   try {
-    const response = await request.postJson({ username: username.trim() }, url);
+    const body: Record<string, string> = { username: username.trim() };
+    if (contact?.phone_number) body.phone_number = contact.phone_number;
+    if (contact?.email) body.email = contact.email;
+    const response = await request.postJson(body, url);
     if (!response.ok) {
       let message = response.statusText || "Could not check username";
       try {
@@ -246,7 +287,9 @@ const verifyCode = async (otp: string, username: string) => {
       console.warn("[verifyCode] failed", BASE_URL + url, response.status, message);
       return { status: false, message };
     }
-    return { status: true, data: await response.json() };
+    const data = await readJson(response);
+    await rememberSessionToken(data);
+    return { status: true, data };
   } catch (err) {
     const message =
       err instanceof TypeError && err.message?.includes("fetch")
@@ -270,15 +313,20 @@ const saveWalletAddress = async (walletAddress: string, username: string) => {
     username: username,
   };
 
-  const response = await request.postJson(item, "/v2/add-walletaddress");
-  if (!response.ok) {
-    const result = await response.json();
-    return {
-      status: false,
-      message: result.message,
-    };
+  try {
+    const response = await request.postJson(item, "/v2/add-walletaddress");
+    const result = await readJson(response);
+    if (!response.ok) {
+      return {
+        status: false as const,
+        message: result?.message || "Could not save wallet to your account",
+        httpStatus: response.status,
+      };
+    }
+    return { status: true as const, data: result };
+  } catch (err) {
+    return { status: false as const, message: networkErrorMessage(err), httpStatus: 0 };
   }
-  return { status: true, data: await response.json() };
 };
 
 const requestAccountDeletion = async (payload: {
@@ -549,7 +597,9 @@ const loginWithGoogle = async (payload: {
         notFound: response.status === 404,
       };
     }
-    return { status: true, data: await response.json() };
+    const data = await readJson(response);
+    await rememberSessionToken(data);
+    return { status: true, data };
   } catch (err) {
     const message =
       err instanceof TypeError && err.message?.includes("fetch")
@@ -589,7 +639,9 @@ const loginWithGoogleBackup = async (payload: {
       console.warn("[loginWithGoogleBackup] failed", BASE_URL + url, response.status, message);
       return { status: false, message };
     }
-    return { status: true, data: await response.json() };
+    const data = await readJson(response);
+    await rememberSessionToken(data);
+    return { status: true, data };
   } catch (err) {
     const message =
       err instanceof TypeError && err.message?.includes("fetch")
@@ -631,7 +683,9 @@ const loginWithApple = async (payload: {
         notFound: response.status === 404,
       };
     }
-    return { status: true, data: await response.json() };
+    const data = await readJson(response);
+    await rememberSessionToken(data);
+    return { status: true, data };
   } catch (err) {
     const message =
       err instanceof TypeError && err.message?.includes("fetch")

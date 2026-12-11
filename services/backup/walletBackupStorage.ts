@@ -1,6 +1,11 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-const STORAGE_KEY = "@heysolana/google_drive_backup_meta";
+export type BackupProvider = "google" | "icloud";
+
+const STORAGE_KEYS: Record<BackupProvider, string> = {
+  google: "@heysolana/google_drive_backup_meta",
+  icloud: "@heysolana/icloud_backup_meta",
+};
 
 export type WalletBackupMeta = {
   googleEmail: string;
@@ -8,10 +13,16 @@ export type WalletBackupMeta = {
   username: string;
   lastBackupAt: string;
   driveFileId?: string;
+  /** Missing on backups made before password-protected (v2) backups existed. */
+  version?: 1 | 2;
 };
 
-export async function getWalletBackupMeta(): Promise<WalletBackupMeta | null> {
-  const raw = await AsyncStorage.getItem(STORAGE_KEY);
+export type WalletBackupMetaByProvider = Record<BackupProvider, WalletBackupMeta | null>;
+
+export async function getWalletBackupMeta(
+  provider: BackupProvider = "google"
+): Promise<WalletBackupMeta | null> {
+  const raw = await AsyncStorage.getItem(STORAGE_KEYS[provider]);
   if (!raw) return null;
   try {
     return JSON.parse(raw) as WalletBackupMeta;
@@ -20,18 +31,40 @@ export async function getWalletBackupMeta(): Promise<WalletBackupMeta | null> {
   }
 }
 
-export async function setWalletBackupMeta(meta: WalletBackupMeta): Promise<void> {
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(meta));
+export async function getAllWalletBackupMeta(): Promise<WalletBackupMetaByProvider> {
+  const [google, icloud] = await Promise.all([
+    getWalletBackupMeta("google"),
+    getWalletBackupMeta("icloud"),
+  ]);
+  return { google, icloud };
+}
+
+export async function setWalletBackupMeta(
+  meta: WalletBackupMeta,
+  provider: BackupProvider = "google"
+): Promise<void> {
+  await AsyncStorage.setItem(STORAGE_KEYS[provider], JSON.stringify(meta));
 }
 
 export async function clearWalletBackupMeta(): Promise<void> {
-  await AsyncStorage.removeItem(STORAGE_KEY);
+  await AsyncStorage.multiRemove(Object.values(STORAGE_KEYS));
 }
 
-export async function hasCurrentWalletDriveBackup(
+export function isCurrentPasswordBackup(
+  meta: WalletBackupMeta | null | undefined,
   walletAddress?: string
-): Promise<boolean> {
+): boolean {
+  return Boolean(
+    walletAddress && meta?.walletAddress === walletAddress && meta.version === 2
+  );
+}
+
+/** True when this wallet has a password-protected backup on any provider. */
+export async function hasCurrentWalletBackup(walletAddress?: string): Promise<boolean> {
   if (!walletAddress) return false;
-  const meta = await getWalletBackupMeta();
-  return meta?.walletAddress === walletAddress;
+  const all = await getAllWalletBackupMeta();
+  return (
+    isCurrentPasswordBackup(all.google, walletAddress) ||
+    isCurrentPasswordBackup(all.icloud, walletAddress)
+  );
 }

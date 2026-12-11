@@ -21,10 +21,14 @@ interface SetPinSheet {
   onSuccess?: () => void;
 }
 
-const SetPin = ({ open, setOpen, usage, onSuccess }: SetPinSheet) => {
-  const { isDarkMode } = useThemeContext();
-  if (!open) return null;
+/** Mounts the sheet only while open, so its hooks and state start fresh each time. */
+const SetPin = (props: SetPinSheet) => {
+  if (!props.open) return null;
+  return <SetPinContent {...props} />;
+};
 
+const SetPinContent = ({ setOpen, usage, onSuccess }: SetPinSheet) => {
+  const { isDarkMode } = useThemeContext();
   const { pin: previousPin, setToast, setPinReminder } = AppSettings();
 
   const [attempts, setAttempts] = useState(0);
@@ -42,26 +46,33 @@ const SetPin = ({ open, setOpen, usage, onSuccess }: SetPinSheet) => {
     }
   }, [previousPin]);
 
+  const lockOut = () => {
+    setToast("You have reached the maximum number of attempts", "error");
+    setOpen(false);
+    // exitApp is a no-op on iOS; closing the sheet is the lockout there.
+    if (Platform.OS === "android") {
+      BackHandler.exitApp();
+    }
+  };
+
   const handlePinChange = () => {
-    if (confirmPin == pin) {
+    if (confirmPin.length === 4 && confirmPin === pin) {
       AppSettings.getState().setPin(pin);
       AppSettings.getState().setOpenWithAuth(true);
       setToast("PIN set successfully", "success");
       setOpen(false);
     } else {
-      setToast("Pin provided does not match", "error");
+      setToast("PINs don't match — enter your new PIN again", "error");
+      setStage("new-pin");
+      setPin("");
+      setConfirmPin("");
+      otpRef.current?.clear();
     }
   };
 
   const verifyPreviousPin = () => {
     if (attempts >= 4) {
-      setToast("You have reached the maximum number of attempts", "error");
-      setOpen(false);
-      if (Platform.OS === "ios") {
-        BackHandler.exitApp();
-      } else {
-        BackHandler.exitApp();
-      }
+      lockOut();
       return;
     }
     if (enterPreviousPin == previousPin) {
@@ -77,13 +88,7 @@ const SetPin = ({ open, setOpen, usage, onSuccess }: SetPinSheet) => {
 
   const verifyPin = () => {
     if (attempts >= 3) {
-      setToast("You have reached the maximum number of attempts", "error");
-      setOpen(false);
-      if (Platform.OS === "ios") {
-        BackHandler.exitApp();
-      } else {
-        BackHandler.exitApp();
-      }
+      lockOut();
       return;
     } else {
       if (pin == previousPin) {
@@ -221,7 +226,7 @@ const SetPin = ({ open, setOpen, usage, onSuccess }: SetPinSheet) => {
                       handlePinChange();
                     }
                   }}
-                  text={stage === "new-pin" ? "Next" : "Saved"}
+                  text={stage === "new-pin" ? "Next" : "Save"}
                   type="primary"
                 />
                 {usage == "first-time" && stage == "new-pin" && (

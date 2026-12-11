@@ -7,10 +7,10 @@ import {
 import CText from "@/components/TextComp";
 import { Image } from "expo-image";
 import AppSettings from "@/utils/store/settingsstore.store";
-import { router, useRootNavigationState } from "expo-router";
+import { router, useLocalSearchParams, useRootNavigationState } from "expo-router";
 import UserItem from "@/utils/store/userstore.store";
 import Buttons from "@/components/ButtonComp";
-import { getCode, loginWithApple, loginWithGoogle, loginWithGoogleBackup, verifyCode } from "@/utils/request/db";
+import { getCode, loginWithApple, loginWithGoogle, loginWithGoogleBackup, saveWalletAddress, verifyCode } from "@/utils/request/db";
 import {
   clearStaleWalletPublicKey,
   hydrateWalletFromSecret,
@@ -30,17 +30,19 @@ import AuthCard from "@/components/auth/AuthCard";
 import GoogleSignInButton from "@/components/auth/GoogleSignInButton";
 import AppleSignInButton from "@/components/auth/AppleSignInButton";
 import PinConfirmModal from "@/components/backup/PinConfirmModal";
+import BackupPasswordModal from "@/components/backup/BackupPasswordModal";
 import { authUi } from "@/components/auth/authUi";
 import {
   CountrySelection,
+  ParsedSmartContact,
   parseSmartContact,
 } from "@/utils/contact/smartContact";
-import { toPhoneE164 } from "@/utils/phone/phoneE164";
 import { BiometricAuth } from "@/utils/dashboard";
 import { OtpInput, OtpInputRef } from "react-native-otp-entry";
 import { compactOtpInputTheme } from "@/components/otpInputTheme";
 import {
   getGoogleSignInErrorMessage,
+  peekPendingGoogleAuth,
   refreshGoogleAuthSession,
   signInWithGoogleForAuth,
   type GoogleAuthSession,
@@ -49,14 +51,23 @@ import { isGoogleSignInConfigured } from "@/utils/google/googleConfig";
 import {
   getAppleSignInErrorMessage,
   isAppleSignInAvailable,
+  peekPendingAppleAuth,
   signInWithAppleForAuth,
+  type AppleAuthSession,
 } from "@/services/apple/appleAuth";
 import {
-  peekGoogleDriveWalletBackup,
-  restoreWalletFromGoogleDrive,
+  BACKUP_PROVIDER_LABEL,
+  getBackupErrorMessage,
+  peekWalletBackup,
+  restoreWallet,
+  type BackupProvider,
+  type WalletBackupPreview,
 } from "@/services/backup/walletBackupManager";
+import { isICloudBackupAvailable } from "@/services/backup/iCloudBackup";
 import { userNeedsLegacyWalletRestore, accountMissingServerWallet } from "@/utils/backup/backupStatus";
 import { createWalletForUser } from "@/utils/wallet/createWalletForUser";
+import { archiveWalletSecret, getWalletSecret } from "@/utils/storage/secureStore";
+import { clearSessionToken } from "@/utils/auth/sessionToken";
 
 import {
   buildSessionUserFromServer,
@@ -70,6 +81,8 @@ import {
   isAppReviewPhone,
   restoreAppReviewDemoWallet,
 } from "@/utils/auth/reviewAccount";
+
+const MAX_PIN_ATTEMPTS = 3;
 
 /** Survives Login remounts — prevents provision/nav loops when replace throws. */
 let loginProvisionLock = false;
@@ -100,13 +113,26 @@ function replaceToDashboard() {
 export default function Login() {
   const rootNavState = useRootNavigationState();
   const navigationReady = Boolean(rootNavState?.key);
+  const resumeParams = useLocalSearchParams<{
+    resume?: string;
+    email?: string;
+    mobileNumber?: string;
+    callingCode?: string;
+    country?: string;
+    phoneE164?: string;
+  }>();
+  const { resume } = resumeParams;
+  const resumeHandled = useRef(false);
+  const lastCodeContact = useRef<ParsedSmartContact | null>(null);
   const [contactInput, setContactInput] = useState("");
   const [userDetails, setUserDetails] = useState({
     username: "",
     mobileNumber: "",
+    phoneE164: "",
     wallet_address: "",
     email: "",
   });
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
 
   const [otpValue, setOtpValue] = useState("");
   const { setUser, user, clearData } = UserItem();
@@ -121,15 +147,14 @@ export default function Login() {
   const [pinSignin, setPinSignin] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [appleLoading, setAppleLoading] = useState(false);
-  const [appleEnabled, setAppleEnabled] = useState(false);
-  const [googleRestoreOpen, setGoogleRestoreOpen] = useState(false);
-  const [googleRestoreLoading, setGoogleRestoreLoading] = useState(false);
+  const [appleEnabled, setAppleEnabled] = useState(Platform.OS === "ios");
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restoreLoading, setRestoreLoading] = useState(false);
   const [googleRestoreSession, setGoogleRestoreSession] =
     useState<GoogleAuthSession | null>(null);
-  const [googleRestorePreview, setGoogleRestorePreview] = useState<{
-    username: string;
-    walletAddress: string;
-  } | null>(null);
+  const [restorePreview, setRestorePreview] = useState<WalletBackupPreview | null>(null);
+  const [restoreProvider, setRestoreProvider] = useState<BackupProvider>("google");
+  const [icloudEnabled, setICloudEnabled] = useState(false);
   const [pendingServerLogin, setPendingServerLogin] =
     useState<ServerAuthUser | null>(null);
   const { isDarkMode } = useThemeContext();
@@ -146,6 +171,9 @@ export default function Login() {
     let cancelled = false;
     isAppleSignInAvailable().then((available) => {
       if (!cancelled) setAppleEnabled(available);
+    });
+    isICloudBackupAvailable().then((available) => {
+      if (!cancelled) setICloudEnabled(available);
     });
     return () => {
       cancelled = true;
@@ -282,7 +310,7 @@ export default function Login() {
   };
 
   useEffect(() => {
-    if (!user || googleRestoreOpen || !navigationReady) return;
+    if (!user || restoreOpen || !navigationReady) return;
     if (
       loginProvisionLock ||
       reviewProvisionInFlight.current ||
@@ -342,6 +370,7 @@ export default function Login() {
         })
       ) {
         await provisionReviewWallet({
+          id: user.id,
           username: user.username,
           mobileNumber: user.mobileNumber,
           phoneE164: user.phoneE164,
@@ -353,6 +382,7 @@ export default function Login() {
       }
 
       await promptWalletRestoreOrProvision({
+        id: user.id,
         username: user.username,
         mobileNumber: user.mobileNumber,
         phoneE164: user.phoneE164,
@@ -371,7 +401,7 @@ export default function Login() {
     user?.email,
     openWithAuth,
     pin.length,
-    googleRestoreOpen,
+    restoreOpen,
     navigationReady,
   ]);
 
@@ -381,8 +411,9 @@ export default function Login() {
     serverUser?: ServerAuthUser
   ): Promise<boolean> => {
     try {
-      const backup = await peekGoogleDriveWalletBackup({
+      const backup = await peekWalletBackup("google", {
         accessToken: session.accessToken,
+        googleEmail: session.email,
       });
       if (!backup) return false;
 
@@ -393,9 +424,36 @@ export default function Login() {
         setPendingServerLogin(serverUser);
       }
       setGoogleRestoreSession(session);
-      setGoogleRestorePreview(backup);
-      setGoogleRestoreOpen(true);
+      setRestoreProvider("google");
+      setRestorePreview(backup);
+      setRestoreOpen(true);
       setToast(`Backup found for @${backup.username}`, "success");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /** Only auto-offers an iCloud backup that belongs to the account that just signed in. */
+  const offerICloudRestoreIfAvailable = async (
+    serverUser: ServerAuthUser
+  ): Promise<boolean> => {
+    if (!(await isICloudBackupAvailable())) return false;
+    try {
+      const backup = await peekWalletBackup("icloud");
+      if (!backup) return false;
+      const sameAccount =
+        backup.username === serverUser.username ||
+        (Boolean(serverUser.wallet_address) &&
+          backup.walletAddress === serverUser.wallet_address);
+      if (!sameAccount) return false;
+
+      setPendingServerLogin(serverUser);
+      setGoogleRestoreSession(null);
+      setRestoreProvider("icloud");
+      setRestorePreview(backup);
+      setRestoreOpen(true);
+      setToast(`iCloud backup found for @${backup.username}`, "success");
       return true;
     } catch {
       return false;
@@ -462,6 +520,11 @@ export default function Login() {
       }
     }
 
+    if (!options?.skipRestoreOffer && (await offerICloudRestoreIfAvailable(data))) {
+      if (clearGlobalLoading) setLoading(false);
+      return;
+    }
+
     setPendingServerLogin(null);
 
     if (accountMissingServerWallet(walletAddress)) {
@@ -516,8 +579,8 @@ export default function Login() {
     }
   };
 
-  const loginWithContact = async () => {
-    const parsed = parseSmartContact(contactInput, selectedValue);
+  const loginWithContact = async (preParsed?: ParsedSmartContact) => {
+    const parsed = preParsed ?? parseSmartContact(contactInput, selectedValue);
     if (parsed.mode === "invalid") {
       setToast(parsed.message, "error");
       return;
@@ -530,8 +593,6 @@ export default function Login() {
 
     setLoading(true);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-
       const response = await getCode(
         parsed.mode === "email"
           ? { email: parsed.email }
@@ -542,13 +603,20 @@ export default function Login() {
       );
 
       if (response.status !== false) {
+        lastCodeContact.current = parsed;
         setOtpValue("");
+        const serverPhone =
+          typeof response.data.phone_number === "string" &&
+          response.data.phone_number.startsWith("+")
+            ? response.data.phone_number
+            : "";
         setUserDetails({
           ...userDetails,
           username: response.data.username,
           wallet_address: response.data.wallet_address,
           email: response.data.email || (parsed.mode === "email" ? parsed.email : ""),
           mobileNumber: parsed.mode === "phone" ? parsed.mobileNumber : "",
+          phoneE164: parsed.mode === "phone" ? parsed.phoneE164 : serverPhone,
         });
         setCurrentState("set-pin");
       } else {
@@ -559,11 +627,12 @@ export default function Login() {
     }
   };
 
-  const loginWithGoogleAccount = async () => {
+  const loginWithGoogleAccount = async (existingSession?: GoogleAuthSession) => {
+    if (googleLoading) return;
     setGoogleLoading(true);
     let ownsGlobalLoading = false;
     try {
-      const session = await signInWithGoogleForAuth();
+      const session = existingSession ?? (await signInWithGoogleForAuth());
       setLoading(true);
       ownsGlobalLoading = true;
 
@@ -607,11 +676,12 @@ export default function Login() {
     }
   };
 
-  const loginWithAppleAccount = async () => {
+  const loginWithAppleAccount = async (existingSession?: AppleAuthSession) => {
+    if (appleLoading) return;
     setAppleLoading(true);
     let ownsGlobalLoading = false;
     try {
-      const session = await signInWithAppleForAuth();
+      const session = existingSession ?? (await signInWithAppleForAuth());
       setLoading(true);
       ownsGlobalLoading = true;
 
@@ -652,13 +722,44 @@ export default function Login() {
     }
   };
 
+  // Sign-up screen found an existing Google / Apple account and handed it over.
+  useEffect(() => {
+    if (resumeHandled.current || !navigationReady) return;
+    if (resume === "google") {
+      resumeHandled.current = true;
+      const session = peekPendingGoogleAuth();
+      if (session) void loginWithGoogleAccount(session);
+    } else if (resume === "apple") {
+      resumeHandled.current = true;
+      const session = peekPendingAppleAuth();
+      if (session) void loginWithAppleAccount(session);
+    } else if (resume === "phone" && resumeParams.phoneE164 && resumeParams.mobileNumber) {
+      // Sign-up found an existing account for this number: sign in to resume it.
+      resumeHandled.current = true;
+      setContactInput(resumeParams.mobileNumber);
+      void loginWithContact({
+        mode: "phone",
+        mobileNumber: resumeParams.mobileNumber,
+        callingCode: resumeParams.callingCode || "",
+        country: resumeParams.country || "",
+        phoneE164: resumeParams.phoneE164,
+      });
+    } else if (resume === "email" && resumeParams.email) {
+      resumeHandled.current = true;
+      setContactInput(resumeParams.email);
+      void loginWithContact({ mode: "email", email: resumeParams.email });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per hand-off
+  }, [resume, navigationReady]);
+
   const startWalletSheetGoogleRestore = async () => {
     setCurrentState("");
     setGoogleLoading(true);
     try {
       const session = await signInWithGoogleForAuth();
-      const backup = await peekGoogleDriveWalletBackup({
+      const backup = await peekWalletBackup("google", {
         accessToken: session.accessToken,
+        googleEmail: session.email,
       });
       if (!backup) {
         setToast("No Google Drive backup found for this account", "error");
@@ -666,8 +767,9 @@ export default function Login() {
         return;
       }
       setGoogleRestoreSession(session);
-      setGoogleRestorePreview(backup);
-      setGoogleRestoreOpen(true);
+      setRestoreProvider("google");
+      setRestorePreview(backup);
+      setRestoreOpen(true);
     } catch (error) {
       setToast(getGoogleSignInErrorMessage(error), "error");
       setCurrentState("start-wallet");
@@ -676,19 +778,111 @@ export default function Login() {
     }
   };
 
-  const confirmGoogleRestoreLogin = async (enteredPin: string) => {
-    if (!googleRestoreSession || !googleRestorePreview) {
-      return;
-    }
-
-    setGoogleRestoreLoading(true);
+  const startWalletSheetICloudRestore = async () => {
+    setCurrentState("");
     setLoading(true);
     try {
-      const restored = await restoreWalletFromGoogleDrive(enteredPin, {
+      const backup = await peekWalletBackup("icloud");
+      if (!backup) {
+        setToast("No wallet backup found in your iCloud", "error");
+        setCurrentState("start-wallet");
+        return;
+      }
+      setGoogleRestoreSession(null);
+      setRestoreProvider("icloud");
+      setRestorePreview(backup);
+      setRestoreOpen(true);
+    } catch (error) {
+      setToast(getBackupErrorMessage(error), "error");
+      setCurrentState("start-wallet");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const restoreFromICloudAndLogin = async (secret: string) => {
+    const restored = await restoreWallet("icloud", secret);
+    if (restored.version === 1) setPin(secret);
+    if (!(await isWalletUnlockedForUser(restored.walletAddress))) {
+      throw new Error("Wallet secret was not saved on this device");
+    }
+
+    const currentUser = UserItem.getState().user;
+    const base: ServerAuthUser = pendingServerLogin ?? {
+      username: currentUser?.username || restored.username,
+      email: currentUser?.email,
+      phone_number: currentUser?.phoneE164 || currentUser?.mobileNumber,
+      wallet_address: currentUser?.wallet_address,
+    };
+
+    // Backup wallet always wins over DB, matching the Google restore path.
+    if (base.wallet_address !== restored.walletAddress) {
+      const saved = await saveWalletAddress(restored.walletAddress, base.username);
+      if (saved.status === false) {
+        setToast(
+          saved.message || "Signed in locally — account link will sync on next login",
+          "success"
+        );
+      }
+    }
+
+    setRestoreOpen(false);
+    setRestorePreview(null);
+    setPendingServerLogin(null);
+
+    await finishLoginFromServerUser(
+      { ...base, wallet_address: restored.walletAddress },
+      base.email,
+      undefined,
+      { skipRestoreOffer: true, clearGlobalLoading: false }
+    );
+  };
+
+  const closeRestoreModal = () => {
+    setRestoreOpen(false);
+    if (pendingServerLogin) {
+      const sessionUser = buildSessionUserFromServer(
+        pendingServerLogin,
+        googleRestoreSession?.email
+      );
+      setUser({
+        ...sessionUser,
+        wallet_address:
+          pendingServerLogin.wallet_address || sessionUser.wallet_address,
+      });
+      setPendingServerLogin(null);
+      void refreshLegacyWalletSheet({
+        ...sessionUser,
+        wallet_address:
+          pendingServerLogin.wallet_address || sessionUser.wallet_address,
+      });
+      setCurrentState("start-wallet");
+    } else if (user) {
+      setCurrentState("start-wallet");
+    }
+    setGoogleRestoreSession(null);
+    setRestorePreview(null);
+  };
+
+  /** `secret` is the backup password, or the app PIN for legacy backups. */
+  const confirmRestoreLogin = async (secret: string) => {
+    if (!restorePreview) return;
+    if (restoreProvider === "google" && !googleRestoreSession) return;
+
+    setRestoreLoading(true);
+    setLoading(true);
+    try {
+      if (restoreProvider === "icloud") {
+        await restoreFromICloudAndLogin(secret);
+        return;
+      }
+      if (!googleRestoreSession) return;
+
+      const restored = await restoreWallet("google", secret, {
         accessToken: googleRestoreSession.accessToken,
         googleEmail: googleRestoreSession.email,
       });
-      setPin(enteredPin);
+      if (restored.version === 1) setPin(secret);
 
       const unlocked = await isWalletUnlockedForUser(restored.walletAddress);
       if (!unlocked) {
@@ -720,9 +914,9 @@ export default function Login() {
             : pendingServerLogin?.username) || restored.username,
       };
 
-      setGoogleRestoreOpen(false);
+      setRestoreOpen(false);
       setGoogleRestoreSession(null);
-      setGoogleRestorePreview(null);
+      setRestorePreview(null);
       setPendingServerLogin(null);
 
       if (response.status === false) {
@@ -740,9 +934,9 @@ export default function Login() {
         { skipRestoreOffer: true, clearGlobalLoading: false }
       );
     } catch (error) {
-      setToast(getGoogleSignInErrorMessage(error), "error");
+      setToast(getBackupErrorMessage(error), "error");
     } finally {
-      setGoogleRestoreLoading(false);
+      setRestoreLoading(false);
       setLoading(false);
     }
   };
@@ -761,6 +955,7 @@ export default function Login() {
         if (user) {
           if (accountMissingServerWallet(user.wallet_address)) {
             await silentProvisionWallet({
+              id: user.id,
               username: user.username,
               mobileNumber: user.mobileNumber,
               phoneE164: user.phoneE164,
@@ -771,6 +966,7 @@ export default function Login() {
             return;
           }
           await refreshLegacyWalletSheet({
+            id: user.id,
             username: user.username,
             mobileNumber: user.mobileNumber,
             phoneE164: user.phoneE164,
@@ -786,54 +982,97 @@ export default function Login() {
       setToast("Pin Verified", "success");
       replaceToDashboard();
     } else {
-      setToast("Invalid Pin", "error");
       otpRef.current?.clear();
-      setAttempts(attempts + 1);
-      if (attempts === 1) {
-        setToast("Invalid Pin, 2 attempts left", "error");
-      } else if (attempts === 2) {
-        setToast("Invalid Pin, 1 attempt left", "error");
-      }
+      const failedAttempts = attempts + 1;
+      setAttempts(failedAttempts);
+      const attemptsLeft = MAX_PIN_ATTEMPTS - failedAttempts;
 
-      if (attempts >= 3) {
+      if (attemptsLeft <= 0) {
         setToast("You have reached the maximum number of attempts", "error");
         setCurrentState("");
+        setPinSignin(false);
+        setAttempts(0);
+        const secret = await getWalletSecret().catch(() => null);
+        if (secret) await archiveWalletSecret(secret).catch(() => undefined);
         clearData();
-        if (Platform.OS === "ios") {
-          BackHandler.exitApp();
-        } else {
+        // exitApp is a no-op on iOS; the cleared session leaves the user on sign-in.
+        if (Platform.OS === "android") {
           BackHandler.exitApp();
         }
         return;
       }
+
+      setToast(
+        `Invalid Pin, ${attemptsLeft} attempt${attemptsLeft === 1 ? "" : "s"} left`,
+        "error"
+      );
     }
   };
 
   const verifyOtp = async () => {
+    if (verifyingOtp) return;
     if (otpValue.length < 6) {
-      setToast("Invalid Otp", "error");
+      setToast("Enter the 6-digit code", "error");
       return;
     }
     loginProvisionLock = false;
     loginDashboardNavScheduled = false;
     reviewProvisionAttempted.current = false;
+    setVerifyingOtp(true);
     setLoading(true);
-    const response = await verifyCode(otpValue, userDetails.username);
-    if (response.status !== false) {
-      setToast("Verification Successfull", "success");
+    try {
+      const response = await verifyCode(otpValue, userDetails.username);
+      if (response.status === false) {
+        setToast(response.message || "Something went wrong", "error");
+        return;
+      }
+      setToast("Verification successful", "success");
       setOtpValue("");
-      await finishLoginFromServerUser({
-        username: userDetails.username,
-        wallet_address: userDetails.wallet_address,
-        email: userDetails.email,
-        phone_number: userDetails.mobileNumber
-          ? toPhoneE164(userDetails.mobileNumber, selectedValue.callingCode)
-          : undefined,
-      });
-    } else {
-      setToast(response.message || "Something went wrong", "error");
+      setCurrentState("");
+      await finishLoginFromServerUser(
+        {
+          username: userDetails.username,
+          wallet_address: userDetails.wallet_address,
+          email: userDetails.email,
+          phone_number: userDetails.phoneE164 || undefined,
+        },
+        undefined,
+        undefined,
+        { clearGlobalLoading: false }
+      );
+    } catch (error) {
+      setToast(
+        error instanceof Error ? error.message : "Verification failed",
+        "error"
+      );
+    } finally {
+      setVerifyingOtp(false);
       setLoading(false);
     }
+  };
+
+  const resendLoginOtp = async () => {
+    const parsed =
+      lastCodeContact.current ?? parseSmartContact(contactInput, selectedValue);
+    if (parsed.mode === "invalid") {
+      setToast(parsed.message, "error");
+      return;
+    }
+    const response = await getCode(
+      parsed.mode === "email"
+        ? { email: parsed.email }
+        : { phone_number: parsed.phoneE164, country: parsed.country }
+    );
+    if (response.status === false) {
+      setToast(response.message || "Could not send a new code", "error");
+      return;
+    }
+    setToast(
+      parsed.mode === "email"
+        ? "A new code is on its way. Check your spam folder if it doesn't arrive."
+        : "A new code is on its way",
+      "success"
+    );
   };
 
   const signUpFooter = (
@@ -886,7 +1125,7 @@ export default function Login() {
                   textColor="text-purple"
                   className="text-[1rem] text-center"
                 >
-                  or sign in with Google, email, or phone
+                  or sign in with Apple, Google, email, or phone
                 </CText>
               </TouchableOpacity>
             </View>
@@ -963,13 +1202,13 @@ export default function Login() {
                   {appleEnabled ? (
                     <AppleSignInButton
                       loading={appleLoading}
-                      onPress={loginWithAppleAccount}
+                      onPress={() => loginWithAppleAccount()}
                     />
                   ) : null}
                   {googleEnabled ? (
                     <GoogleSignInButton
                       loading={googleLoading}
-                      onPress={loginWithGoogleAccount}
+                      onPress={() => loginWithGoogleAccount()}
                       accessibilityLabel="Sign in with Google"
                     />
                   ) : null}
@@ -984,6 +1223,12 @@ export default function Login() {
         open={currentState === "set-pin"}
         verifyOtp={verifyOtp}
         setOtpValue={(text) => setOtpValue(text)}
+        loading={verifyingOtp}
+        onResend={resendLoginOtp}
+        onCancel={() => {
+          setCurrentState("");
+          setOtpValue("");
+        }}
         hint={
           isAppReviewEmail(contactInput) ||
           isAppReviewEmail(userDetails.email) ||
@@ -991,7 +1236,7 @@ export default function Login() {
           isAppReviewPhone(userDetails.mobileNumber)
             ? "Enter the one-time code from the App Review notes. No message is sent for this demo account."
             : userDetails.email && !userDetails.mobileNumber
-              ? "Your one time password has been sent to your email"
+              ? "Your one time password has been sent to your email. Can't find it? Check your spam or junk folder."
               : "Your one time password has been sent to your whatsapp number"
         }
       />
@@ -1003,42 +1248,46 @@ export default function Login() {
         onRestoreFromGoogle={
           googleEnabled ? startWalletSheetGoogleRestore : undefined
         }
+        onRestoreFromICloud={
+          icloudEnabled ? startWalletSheetICloudRestore : undefined
+        }
+        onSwitchAccount={() => {
+          // Only drop the sign-in; this device has no usable wallet for the account.
+          setCurrentState("");
+          setShowLegacyWalletOptions(false);
+          setPendingServerLogin(null);
+          setUser(null);
+          void clearSessionToken();
+        }}
       />
 
       <PinConfirmModal
-        visible={googleRestoreOpen}
-        title="Restore from Google Drive"
+        visible={restoreOpen && restorePreview?.version === 1}
+        title={`Restore from ${BACKUP_PROVIDER_LABEL[restoreProvider]}`}
         subtitle={
-          googleRestorePreview
-            ? `Enter your app PIN to restore @${googleRestorePreview.username} from your Google backup.`
+          restorePreview
+            ? `Enter the app PIN you used when you backed up @${restorePreview.username}.`
             : "Enter your app PIN to restore your wallet."
         }
         confirmLabel="Restore & sign in"
-        loading={googleRestoreLoading}
-        onClose={() => {
-          setGoogleRestoreOpen(false);
-          if (pendingServerLogin) {
-            const sessionUser = buildSessionUserFromServer(
-              pendingServerLogin,
-              googleRestoreSession?.email
-            );
-            setUser({
-              ...sessionUser,
-              wallet_address:
-                pendingServerLogin.wallet_address || sessionUser.wallet_address,
-            });
-            setPendingServerLogin(null);
-            void refreshLegacyWalletSheet({
-              ...sessionUser,
-              wallet_address:
-                pendingServerLogin.wallet_address || sessionUser.wallet_address,
-            });
-            setCurrentState("start-wallet");
-          }
-          setGoogleRestoreSession(null);
-          setGoogleRestorePreview(null);
-        }}
-        onConfirm={confirmGoogleRestoreLogin}
+        loading={restoreLoading}
+        onClose={closeRestoreModal}
+        onConfirm={confirmRestoreLogin}
+      />
+
+      <BackupPasswordModal
+        visible={restoreOpen && restorePreview?.version === 2}
+        mode="enter"
+        title={`Restore from ${BACKUP_PROVIDER_LABEL[restoreProvider]}`}
+        subtitle={
+          restorePreview
+            ? `Enter the backup password for @${restorePreview.username}.`
+            : "Enter your backup password to restore your wallet."
+        }
+        confirmLabel="Restore & sign in"
+        loading={restoreLoading}
+        onClose={closeRestoreModal}
+        onConfirm={confirmRestoreLogin}
       />
     </>
   );

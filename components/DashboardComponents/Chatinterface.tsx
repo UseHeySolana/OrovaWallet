@@ -217,8 +217,8 @@ export default function ChatInterface({ messages }: ChatInterfaceProps) {
   }, [isSessionActive]);
 
   const handleStartSession = async () => {
-    if (!sessionManager) return;
-    await startSession();
+    const started = await startSession();
+    if (!started) return;
     if (VOICE_VERIFICATION_ENABLED && inputMode === "audio" && voiceEnrolled === true) {
       await startVoiceCommand();
     }
@@ -563,7 +563,7 @@ export default function ChatInterface({ messages }: ChatInterfaceProps) {
       <View
         className="flex-1 h-full w-full absolute bottom-0"
         style={{ zIndex: 1 }}
-        pointerEvents={inputMode === "chat" ? "none" : "auto"}
+        pointerEvents="none"
       >
         {Platform.OS === "ios" ? (
           <>

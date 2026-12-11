@@ -53,6 +53,7 @@ export default function Buttons(props: ButtonsProp) {
   const fontSize = tabletSize(compact ? 12 : 16);
 
   const trackPress = () => {
+    if (loading) return;
     tracker.buttons(text || accessibilityLabel || "Button", 1);
     onPress();
   }

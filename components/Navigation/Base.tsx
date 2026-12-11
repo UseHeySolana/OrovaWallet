@@ -185,7 +185,10 @@ export const Base = ({
   if (inputMode === "chat" && !showWallet) return null;
 
   return (
-    <View className="absolute right-4 pe-3 bottom-10 flex flex-col items-end gap-y-3">
+    <View
+      className="absolute right-4 pe-3 bottom-10 flex flex-col items-end gap-y-3"
+      style={{ zIndex: 40, elevation: 40 }}
+    >
       {!showAudioSessionControls && (
         <TouchableOpacity
           onPress={handleSecondaryPress}

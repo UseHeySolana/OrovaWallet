@@ -81,15 +81,6 @@ export default function ImportPhrase({ navigation }: any) {
         return;
       }
 
-      try {
-        await setWalletSecret(trimmed);
-      } catch (e) {
-        setToast("Could not save your phrase securely on this device.", "error");
-        console.error("setWalletSecret failed:", e);
-        return;
-      }
-
-      updatePassphrase(trimmed);
       const response = await saveWalletAddress(
         keyPair.publicKey.toBase58(),
         user.username
@@ -99,6 +90,15 @@ export default function ImportPhrase({ navigation }: any) {
         return;
       }
 
+      try {
+        await setWalletSecret(trimmed);
+      } catch (e) {
+        setToast("Could not save your phrase securely on this device.", "error");
+        console.error("setWalletSecret failed:", e);
+        return;
+      }
+
+      updatePassphrase(trimmed);
       updateKeypair(keyPair);
       setUser({
         ...user,

@@ -1,4 +1,7 @@
-import type { WalletBackupFile } from "@/services/backup/walletBackupCrypto";
+import {
+  parseWalletBackupFile,
+  type WalletBackupFile,
+} from "@/services/backup/walletBackupCrypto";
 import { logBackup, logBackupError } from "@/services/backup/backupLogger";
 
 export const WALLET_BACKUP_FILE_NAME = "heysolana-wallet-backup-v1.json";
@@ -128,10 +131,5 @@ export async function downloadWalletBackupFromDrive(
     throw new Error(message || "Could not download wallet backup");
   }
 
-  const raw = await response.text();
-  const parsed = JSON.parse(raw) as WalletBackupFile;
-  if (parsed.version !== 1) {
-    throw new Error("Unsupported backup version");
-  }
-  return parsed;
+  return parseWalletBackupFile(await response.text());
 }

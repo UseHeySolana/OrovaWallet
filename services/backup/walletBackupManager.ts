@@ -2,32 +2,61 @@ import {
   decryptWalletSecret,
   encryptWalletSecret,
   WALLET_BACKUP_VERSION,
+  type WalletBackupFile,
+  type WalletBackupFileV2,
 } from "@/services/backup/walletBackupCrypto";
 import {
   downloadWalletBackupFromDrive,
   uploadWalletBackupToDrive,
 } from "@/services/backup/googleDriveBackup";
 import {
+  downloadWalletBackupFromICloud,
+  uploadWalletBackupToICloud,
+} from "@/services/backup/iCloudBackup";
+import {
   getGoogleSignInErrorMessage,
   signInWithGoogleForBackup,
 } from "@/services/google/googleAuth";
-import { setWalletBackupMeta } from "@/services/backup/walletBackupStorage";
+import {
+  setWalletBackupMeta,
+  type BackupProvider,
+} from "@/services/backup/walletBackupStorage";
 import { getWalletSecret, setWalletSecret } from "@/utils/storage/secureStore";
 import { getKeypairFromMnemonic } from "@/utils/wallet";
 import { hydrateWalletFromSecret } from "@/utils/wallet/walletUnlock";
 import { logBackup, logBackupError, previewWallet } from "@/services/backup/backupLogger";
 
+export type { BackupProvider };
+
+export const BACKUP_PROVIDER_LABEL: Record<BackupProvider, string> = {
+  google: "Google Drive",
+  icloud: "iCloud",
+};
+
 export type BackupWalletResult = {
-  googleEmail: string;
+  provider: BackupProvider;
+  /** Google account email, or "iCloud". */
+  destinationLabel: string;
   lastBackupAt: string;
 };
 
-export async function backupWalletToGoogleDrive(input: {
-  pin: string;
+export type WalletBackupPreview = {
+  username: string;
+  walletAddress: string;
+  version: WalletBackupFile["version"];
+};
+
+type ProviderAccess = { accessToken?: string; googleEmail?: string };
+
+export async function backupWallet(input: {
+  provider: BackupProvider;
+  password: string;
   username: string;
   walletAddress: string;
 }): Promise<BackupWalletResult> {
+  const { provider } = input;
   logBackup("backup started", {
+    provider,
     username: input.username,
     wallet: previewWallet(input.walletAddress),
   });
@@ -38,21 +67,18 @@ export async function backupWalletToGoogleDrive(input: {
       logBackupError("backup failed — no local wallet secret", null);
       throw new Error("No wallet secret found on this device");
     }
-    logBackup("wallet secret loaded", {
-      wordCount: secret.trim().split(/\s+/).filter(Boolean).length,
-    });
 
-    logBackup("google sign-in starting");
-    const google = await signInWithGoogleForBackup();
-    logBackup("google sign-in ok", {
-      email: google.email || "(no email)",
-      googleId: google.id ? `${google.id.slice(0, 6)}…` : "—",
-      hasAccessToken: Boolean(google.accessToken),
-    });
+    let googleAccess: { accessToken: string; email: string } | null = null;
+    if (provider === "google") {
+      logBackup("google sign-in starting");
+      const google = await signInWithGoogleForBackup();
+      googleAccess = { accessToken: google.accessToken, email: google.email };
+      logBackup("google sign-in ok", { email: google.email || "(no email)" });
+    }
 
     logBackup("encrypting backup");
-    const encrypted = await encryptWalletSecret(secret, input.pin);
-    const backup = {
+    const encrypted = await encryptWalletSecret(secret, input.password);
+    const backup: WalletBackupFileV2 = {
       version: WALLET_BACKUP_VERSION,
       username: input.username,
       walletAddress: input.walletAddress,
@@ -61,34 +87,38 @@ export async function backupWalletToGoogleDrive(input: {
     };
     logBackup("backup encrypted");
 
-    logBackup("uploading to drive");
-    const uploaded = await uploadWalletBackupToDrive(google.accessToken, backup);
-    const lastBackupAt = uploaded.modifiedTime ?? backup.createdAt;
-    logBackup("upload complete", {
-      fileId: uploaded.fileId,
-      lastBackupAt,
-    });
+    let lastBackupAt = backup.createdAt;
+    let driveFileId: string | undefined;
+    if (googleAccess) {
+      const uploaded = await uploadWalletBackupToDrive(googleAccess.accessToken, backup);
+      lastBackupAt = uploaded.modifiedTime ?? lastBackupAt;
+      driveFileId = uploaded.fileId;
+    } else {
+      const uploaded = await uploadWalletBackupToICloud(backup);
+      lastBackupAt = uploaded.modifiedTime;
+    }
+    logBackup("upload complete", { provider, lastBackupAt });
 
-    await setWalletBackupMeta({
-      googleEmail: google.email,
-      walletAddress: input.walletAddress,
-      username: input.username,
-      lastBackupAt,
-      driveFileId: uploaded.fileId,
-    });
-    logBackup("local backup meta saved");
-
-    logBackup("backup finished", {
-      email: google.email || "Google Drive",
-      lastBackupAt,
-    });
+    await setWalletBackupMeta(
+      {
+        googleEmail: googleAccess?.email ?? "",
+        walletAddress: input.walletAddress,
+        username: input.username,
+        lastBackupAt,
+        driveFileId,
+        version: WALLET_BACKUP_VERSION,
+      },
+      provider
+    );
 
     return {
-      googleEmail: google.email,
+      provider,
+      destinationLabel: googleAccess?.email || BACKUP_PROVIDER_LABEL[provider],
       lastBackupAt,
     };
   } catch (error) {
     logBackupError("backup failed", error, {
+      provider,
       username: input.username,
       wallet: previewWallet(input.walletAddress),
     });
@@ -96,89 +126,89 @@ export async function backupWalletToGoogleDrive(input: {
   }
 }
 
-async function resolveGoogleDriveAccess(input?: {
-  accessToken?: string;
-}): Promise<{ accessToken: string; email: string }> {
-  if (input?.accessToken) {
-    return { accessToken: input.accessToken, email: "" };
+async function downloadBackup(
+  provider: BackupProvider,
+  access?: ProviderAccess
+): Promise<{ backup: WalletBackupFile | null; googleEmail: string }> {
+  if (provider === "icloud") {
+    return { backup: await downloadWalletBackupFromICloud(), googleEmail: "" };
   }
-  const google = await signInWithGoogleForBackup();
-  return { accessToken: google.accessToken, email: google.email };
+  let accessToken = access?.accessToken;
+  let googleEmail = access?.googleEmail ?? "";
+  if (!accessToken) {
+    const google = await signInWithGoogleForBackup();
+    accessToken = google.accessToken;
+    googleEmail = google.email;
+  }
+  return { backup: await downloadWalletBackupFromDrive(accessToken), googleEmail };
 }
 
-export async function peekGoogleDriveWalletBackup(input?: {
-  accessToken?: string;
-}): Promise<{
-  username: string;
-  walletAddress: string;
-} | null> {
-  const google = await resolveGoogleDriveAccess(input);
-  const backup = await downloadWalletBackupFromDrive(google.accessToken);
+export async function peekWalletBackup(
+  provider: BackupProvider,
+  access?: ProviderAccess
+): Promise<WalletBackupPreview | null> {
+  const { backup } = await downloadBackup(provider, access);
   if (!backup?.username || !backup.walletAddress) {
     return null;
   }
   return {
     username: backup.username,
     walletAddress: backup.walletAddress,
+    version: backup.version,
   };
 }
 
-export async function restoreWalletFromGoogleDrive(
-  pin: string,
-  input?: { accessToken?: string; googleEmail?: string }
-): Promise<{
-  walletAddress: string;
-  username: string;
-}> {
-  logBackup("restore started");
+/** `secret` is the backup password, or the app PIN for legacy v1 backups. */
+export async function restoreWallet(
+  provider: BackupProvider,
+  secret: string,
+  access?: ProviderAccess
+): Promise<{ walletAddress: string; username: string; version: WalletBackupFile["version"] }> {
+  logBackup("restore started", { provider });
   try {
-    const google = await resolveGoogleDriveAccess(input);
-    logBackup("restore — drive access ok", { email: google.email || "—" });
-
-    const backup = await downloadWalletBackupFromDrive(google.accessToken);
+    const { backup, googleEmail } = await downloadBackup(provider, access);
     if (!backup) {
-      logBackupError("restore failed — no backup file on drive", null);
-      throw new Error("No wallet backup found in your Google Drive");
+      throw new Error(`No wallet backup found in your ${BACKUP_PROVIDER_LABEL[provider]}`);
     }
     logBackup("restore — backup file downloaded", {
-      username: backup.username,
+      provider,
+      version: backup.version,
       wallet: previewWallet(backup.walletAddress),
-      createdAt: backup.createdAt,
     });
 
-    const secret = await decryptWalletSecret(backup, pin);
-    const keypair = await getKeypairFromMnemonic(secret);
+    const phrase = await decryptWalletSecret(backup, secret);
+    const keypair = await getKeypairFromMnemonic(phrase);
     const walletAddress = keypair.publicKey.toBase58();
-    logBackup("restore — decrypted", { wallet: previewWallet(walletAddress) });
 
-    await setWalletSecret(secret);
-
-    const stored = await getWalletSecret();
-    if (!stored) {
+    await setWalletSecret(phrase);
+    if (!(await getWalletSecret())) {
       throw new Error("Wallet secret was not saved on this device");
     }
-
-    const hydrated = await hydrateWalletFromSecret();
-    if (!hydrated) {
+    if (!(await hydrateWalletFromSecret())) {
       throw new Error("Could not unlock wallet after restore");
     }
 
-    await setWalletBackupMeta({
-      googleEmail: google.email || input?.googleEmail || "",
-      walletAddress,
-      username: backup.username,
-      lastBackupAt: backup.createdAt,
-    });
+    await setWalletBackupMeta(
+      {
+        googleEmail: googleEmail || access?.googleEmail || "",
+        walletAddress,
+        username: backup.username,
+        lastBackupAt: backup.createdAt,
+        version: backup.version,
+      },
+      provider
+    );
 
-    logBackup("restore finished", { wallet: previewWallet(walletAddress) });
-    return {
-      walletAddress,
-      username: backup.username,
-    };
+    logBackup("restore finished", { provider, wallet: previewWallet(walletAddress) });
+    return { walletAddress, username: backup.username, version: backup.version };
   } catch (error) {
-    logBackupError("restore failed", error);
+    logBackupError("restore failed", error, { provider });
     throw error;
   }
+}
+
+export function getBackupErrorMessage(error: unknown): string {
+  return getGoogleSignInErrorMessage(error);
 }
 
 export { getGoogleSignInErrorMessage };

@@ -20,12 +20,17 @@ interface UsernameFieldProps {
   value: string;
   onChangeText: (text: string) => void;
   onStatusChange?: (status: UsernameAvailabilityStatus) => void;
+  /** Sign-up contact, so this person's own abandoned attempt doesn't show as taken. */
+  contactPhone?: string;
+  contactEmail?: string;
 }
 
 export default function UsernameField({
   value,
   onChangeText,
   onStatusChange,
+  contactPhone,
+  contactEmail,
 }: UsernameFieldProps) {
   const [status, setStatus] = useState<UsernameAvailabilityStatus>("idle");
   const [statusMessage, setStatusMessage] = useState("");
@@ -46,7 +51,10 @@ export default function UsernameField({
 
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const result = await checkUsernameAvailability(trimmed);
+      const result = await checkUsernameAvailability(trimmed, {
+        phone_number: contactPhone,
+        email: contactEmail,
+      });
       if (cancelled) return;
 
       if (!result.status) {
@@ -72,7 +80,7 @@ export default function UsernameField({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [value, onStatusChange]);
+  }, [value, onStatusChange, contactPhone, contactEmail]);
 
   const trailingAdornment =
     status === "checking" ? (

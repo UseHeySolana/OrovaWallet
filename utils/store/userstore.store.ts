@@ -5,6 +5,7 @@ import { UserType } from '@/utils/types/user.types';
 import AppSettings from '@/utils/store/settingsstore.store';
 import WalletItem from '@/utils/store/wallet.store';
 import { deleteWalletSecret } from '@/utils/storage/secureStore';
+import { clearSessionToken } from '@/utils/auth/sessionToken';
 import AccountsStore from '@/utils/store/accounts.store';
 
 interface TokenAccount {
@@ -64,6 +65,7 @@ const UserItem = create(
         WalletItem.getState().setDefault();
         AccountsStore.getState().clear();
         deleteWalletSecret();
+        void clearSessionToken();
         // Clear user state and wallet state
         set({
           user: null,

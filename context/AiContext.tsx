@@ -1,6 +1,5 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import SessionManager from "../libs/voiceinfra/SessionManager";
-import { Audio } from "expo-av";
 import { Connection } from "@solana/web3.js";
 import AppSettings from "@/utils/store/settingsstore.store";
 import UserItem from "@/utils/store/userstore.store";
@@ -25,7 +24,7 @@ interface AIService {
     connection: Connection | null;
     sessionManager: SessionManager | null,
     isSessionActive: boolean,
-    startSession: () => Promise<void>,
+    startSession: () => Promise<boolean>,
     stopSession: () => void,
     currentMode: 'loading' | 'aispeaking' | 'human',
     conversationId: string,
@@ -53,7 +52,6 @@ export const AiServiceProvider = ({ children }: { children: ReactNode }) => {
 
     const [sessionManager, setSessionManager] = useState<SessionManager | null>(null);
     const [isSessionActive, setIsSessionActive] = useState(false);
-    const [permissionGranted, setPermissionGranted] = useState(false);
     const [refresh, setRefresh] = useState(0);
     const [prompt, setPrompt] = useState("")
 
@@ -143,29 +141,9 @@ export const AiServiceProvider = ({ children }: { children: ReactNode }) => {
     }, []);
 
     useEffect(() => {
-        const checkPermissions = async () => {
-            try {
-                const { status } = await Audio.getPermissionsAsync();
-                setPermissionGranted(status === 'granted');
-                if (status !== 'granted') {
-                    await Audio.requestPermissionsAsync()
-                }
-
-            } catch (error) {
-                console.error("Error checking permissions:", error);
-            }
-        };
-
-        checkPermissions();
-    }, []);
-
-    useEffect(() => {
-        if (permissionGranted) {
-            const connection = new Connection(`${network}${getHeliusApiKeySync()}`)
-            if (!connection) return;
-            setConnection(connection);
-            if (isSessionActive || sessionManager) return;
-
+        const connection = new Connection(`${network}${getHeliusApiKeySync()}`)
+        setConnection(connection);
+        if (!isSessionActive && !sessionManager) {
             const manager = new SessionManager(userWallet, connection,
                 {
                     setMode: (mode) => setCurrentMode(mode),
@@ -181,49 +159,49 @@ export const AiServiceProvider = ({ children }: { children: ReactNode }) => {
                 }
             );
             setSessionManager(manager);
-            const tokenDetails = userWallet?.tokenAccounts.map((token: any) => ({
-                name: token.name,
-                image: token.image,
-                symbol: token.symbol,
-                balance:
-                    Number(token.balance) > 0
-                        ? Number(token.balance).toFixed(2)
-                        : token.balance,
-                decimals: token.decimals,
-                usdc_price: token.usdc_price,
-                mint: token.mint,
-            }));
-            if (user) {
-                const newPrompt = getAssistantPromptBase() + "" +
-                    `this is the list of tokens in the user wallet ${JSON.stringify(
-                        tokenDetails,
-                        null,
-                        2
-                    )} ` +
-                    `this is the user details ${"UserName: " +
-                    user?.username +
-                    "," +
-                    "Total Balance in SOL : " + "\n" +
-                    userWallet?.balance +
-                    ", Total Balance in USD/Dollars:" +
-                    userWallet?.totalUsdBalance + "\n" +
-                    ", Sol token balance alone " + "\n" +
-                    userWallet?.solBalance
-                    }
+        }
+        const tokenDetails = userWallet?.tokenAccounts?.map((token: any) => ({
+            name: token.name,
+            image: token.image,
+            symbol: token.symbol,
+            balance:
+                Number(token.balance) > 0
+                    ? Number(token.balance).toFixed(2)
+                    : token.balance,
+            decimals: token.decimals,
+            usdc_price: token.usdc_price,
+            mint: token.mint,
+        }));
+        if (user) {
+            const newPrompt = getAssistantPromptBase() + "" +
+                `this is the list of tokens in the user wallet ${JSON.stringify(
+                    tokenDetails,
+                    null,
+                    2
+                )} ` +
+                `this is the user details ${"UserName: " +
+                user?.username +
+                "," +
+                "Total Balance in SOL : " + "\n" +
+                userWallet?.balance +
+                ", Total Balance in USD/Dollars:" +
+                userWallet?.totalUsdBalance + "\n" +
+                ", Sol token balance alone " + "\n" +
+                userWallet?.solBalance
+                }
                     `
-                    ;
-                setPrompt(newPrompt)
-            } else {
-                const newPrompt = 'You are a text-to-speech assistant. Any text I provide should be converted into speech and played back. Always respond in English unless explicitly instructed otherwise.';
-                setPrompt(newPrompt)
-            }
+                ;
+            setPrompt(newPrompt)
+        } else {
+            const newPrompt = 'You are Orova, the wallet assistant. Help the user with their Solana wallet. Always respond in English unless explicitly instructed otherwise.';
+            setPrompt(newPrompt)
         }
         return () => {
             if (sessionManager && isSessionActive) {
                 sessionManager.stopSession();
             }
         };
-    }, [permissionGranted, refresh, user, userWallet, setActiveConversationId]);
+    }, [refresh, user, userWallet, setActiveConversationId]);
 
     const refreshVoiceEnrollment = useCallback(async () => {
         if (!VOICE_VERIFICATION_ENABLED) {
@@ -257,26 +235,61 @@ export const AiServiceProvider = ({ children }: { children: ReactNode }) => {
 
     const startSession = useCallback(async () => {
         if (startSessionPromiseRef.current) {
-            return startSessionPromiseRef.current;
+            await startSessionPromiseRef.current;
+            return sessionManager?.isActive() === true;
         }
-        if (!sessionManager) return;
+        if (!sessionManager) {
+            AppSettings.getState().setToast(
+                "AI Wallet is still getting ready. Tap Start again in a moment.",
+                "info"
+            );
+            return false;
+        }
         if (sessionManager.isActive()) {
             setIsSessionActive(true);
-            return;
+            return true;
         }
-        if (prompt === "") return;
+        const instructions = prompt.trim()
+            ? prompt
+            : "You are Orova, the wallet assistant. Help the user with their Solana wallet. Always respond in English unless explicitly instructed otherwise.";
         console.log('starting session');
         const resumeConversationId =
             pendingResumeConversationIdRef.current || undefined;
-        const startPromise = sessionManager.startSession(prompt, {
-            useAudio: VOICE_VERIFICATION_ENABLED ? false : inputMode === "audio",
-            conversationId: resumeConversationId,
-        }).then(() => {
-            setIsSessionActive(true);
-        }).finally(() => {
+        const wantAudio = !VOICE_VERIFICATION_ENABLED && inputMode === "audio";
+        const startPromise = (async () => {
+            try {
+                await sessionManager.startSession(instructions, {
+                    useAudio: wantAudio,
+                    conversationId: resumeConversationId,
+                });
+                setIsSessionActive(true);
+                return true;
+            } catch (error) {
+                const message = error instanceof Error ? error.message : "";
+                const micDenied = /microphone|audio permission/i.test(message);
+                if (!wantAudio || !micDenied) {
+                    return false;
+                }
+                setInputMode("chat");
+                try {
+                    await sessionManager.startSession(instructions, {
+                        useAudio: false,
+                        conversationId: resumeConversationId,
+                    });
+                    setIsSessionActive(true);
+                    AppSettings.getState().setToast(
+                        "Microphone access is off, so AI Wallet opened in chat. Type a message to continue.",
+                        "info"
+                    );
+                    return true;
+                } catch {
+                    return false;
+                }
+            }
+        })().finally(() => {
             startSessionPromiseRef.current = null;
         });
-        startSessionPromiseRef.current = startPromise;
+        startSessionPromiseRef.current = startPromise.then(() => undefined);
         return startPromise;
     }, [inputMode, sessionManager, prompt]);
 

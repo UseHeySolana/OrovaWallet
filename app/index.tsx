@@ -49,13 +49,15 @@ const screens = [
 function getPostWalletInitDestination(walletHydrated: boolean): string | null {
   const { openWithAuth, pin, alreadyOpened } = AppSettings.getState();
   const { publicKey } = WalletItem.getState();
-  const { session } = UserItem.getState();
+  const { session, user } = UserItem.getState();
 
   if (!openWithAuth && walletHydrated && publicKey !== null) {
     return "/dashboard";
   }
 
-  if ((openWithAuth && !session) || pin.length >= 4) {
+  // Signed in but no usable wallet on this device (e.g. sign-up stopped before the
+  // wallet was saved): login restores or finishes the wallet for this account.
+  if ((openWithAuth && !session) || pin.length >= 4 || user?.username) {
     return "/auth/login";
   }
 

@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import UserItem from "@/utils/store/userstore.store";
 import Buttons from "@/components/ButtonComp";
-import { registerUser, verifyCode } from "@/utils/request/db";
+import { getCode, registerUser, verifyCode } from "@/utils/request/db";
 import Otpsheet from "@/components/Sheets/OtpSheets";
 import { toPhoneE164 } from "@/utils/phone/phoneE164";
 import AuthFlowScreen from "@/components/auth/AuthFlowScreen";
@@ -50,21 +50,44 @@ export default function Username() {
   const callingCode =
     typeof params.callingCode === "string" ? params.callingCode : "234";
   const country = typeof params.country === "string" ? params.country : "Nigeria";
+  const phoneE164 =
+    contactMethod === "phone" && mobileNumber
+      ? toPhoneE164(mobileNumber, callingCode)
+      : "";
 
   const [username, setUsername] = useState("");
   const [usernameStatus, setUsernameStatus] =
     useState<UsernameAvailabilityStatus>("idle");
   const [otpValue, setOtpValue] = useState("");
+  const [verifying, setVerifying] = useState(false);
   const { setUser, user } = UserItem();
   const { setLoading, isLoading, setToast } = AppSettings();
   const [currentState, setCurrentState] = useState<"set-pin" | "">("");
   const [registeredUserId, setRegisteredUserId] = useState<number | undefined>();
+  const submitting = useRef(false);
+  /** Account exists on the server; only the wallet step is left (retry after a failure). */
+  const [accountReady, setAccountReady] = useState<{
+    id?: number;
+    username: string;
+    mobileNumber: string;
+    phoneE164?: string;
+    email?: string;
+  } | null>(null);
+
+  // Captured once: the pending sessions are cleared after sign-up, and re-reading them
+  // on later renders would make this screen think the contact went missing.
+  const [googleSession] = useState(() =>
+    contactMethod === "google" ? peekPendingGoogleAuth() : null
+  );
+  const [appleSession] = useState(() =>
+    contactMethod === "apple" ? peekPendingAppleAuth() : null
+  );
 
   const hasContact =
     contactMethod === "google"
-      ? email.length > 0 && Boolean(peekPendingGoogleAuth()?.idToken)
+      ? email.length > 0 && Boolean(googleSession?.idToken)
       : contactMethod === "apple"
-        ? Boolean(peekPendingAppleAuth()?.identityToken)
+        ? Boolean(appleSession?.identityToken)
         : contactMethod === "email"
           ? email.length > 0
           : mobileNumber.length > 0;
@@ -91,6 +114,7 @@ export default function Username() {
     phoneE164?: string;
     email?: string;
   }) => {
+    setAccountReady(sessionUser);
     setUser({
       ...sessionUser,
       id: sessionUser.id ?? registeredUserId,
@@ -98,26 +122,34 @@ export default function Username() {
       wallet_address: "",
     });
 
+    const result = await createWalletForUser(sessionUser.username);
+    if (!result.success) {
+      setToast(`${result.message}. Tap the button to try again.`, "error");
+      return;
+    }
+
+    setToast("Account created — set a PIN and back up your wallet", "success");
+    router.replace("/dashboard");
+  };
+
+  const retryWalletSetup = async () => {
+    if (!accountReady || submitting.current) return;
+    submitting.current = true;
     setLoading(true);
     try {
-      const result = await createWalletForUser(sessionUser.username);
-      if (!result.success) {
-        setToast(result.message, "error");
-        return;
-      }
-
-      setToast("Account created — set a PIN and back up your wallet", "success");
-      router.replace("/dashboard");
+      await finishSignupWithWallet(accountReady);
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
 
   const saveUserToDB = async () => {
-    if (!username.trim()) {
+    if (accountReady) {
+      await retryWalletSetup();
       return;
     }
-    if (!canSignUp) {
+    if (!username.trim() || !canSignUp || submitting.current) {
       return;
     }
     if (!hasContact) {
@@ -126,24 +158,9 @@ export default function Username() {
       return;
     }
 
+    submitting.current = true;
     setLoading(true);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-
-      const googleSession = isGoogleSignup ? consumePendingGoogleAuth() : null;
-      if (isGoogleSignup && !googleSession?.idToken) {
-        setToast("Google sign-in expired. Please try again.", "error");
-        router.replace("/auth/register");
-        return;
-      }
-
-      const appleSession = isAppleSignup ? consumePendingAppleAuth() : null;
-      if (isAppleSignup && !appleSession?.identityToken) {
-        setToast("Apple sign-in expired. Please try again.", "error");
-        router.replace("/auth/register");
-        return;
-      }
-
       const socialEmail =
         (isGoogleSignup ? googleSession?.email : undefined) ||
         (isAppleSignup ? appleSession?.email || email : undefined) ||
@@ -151,10 +168,7 @@ export default function Username() {
 
       const response = await registerUser({
         username: username.trim(),
-        phone_number:
-          contactMethod === "phone"
-            ? `+${callingCode}${mobileNumber}`
-            : undefined,
+        phone_number: contactMethod === "phone" ? phoneE164 : undefined,
         email:
           contactMethod === "email" || isSocialSignup
             ? socialEmail || undefined
@@ -166,57 +180,108 @@ export default function Username() {
         apple_id: appleSession?.id,
       });
 
-      if (response.status !== false) {
-        const serverUserId =
-          typeof response.data?.id === "number" ? response.data.id : undefined;
-        if (serverUserId != null) {
-          setRegisteredUserId(serverUserId);
-        }
-
-        if (isSocialSignup) {
-          await finishSignupWithWallet({
-            id: serverUserId,
-            username: username.trim(),
-            mobileNumber: "",
-            email: socialEmail || response.data?.email || "",
+      if (response.status === false) {
+        if ("code" in response && response.code === "account_exists" && !isSocialSignup) {
+          setToast(response.message, "success");
+          router.replace({
+            pathname: "/auth/login",
+            params:
+              contactMethod === "phone"
+                ? { resume: "phone", mobileNumber, callingCode, country, phoneE164 }
+                : { resume: "email", email: email.trim().toLowerCase() },
           });
           return;
         }
-        setCurrentState("set-pin");
-      } else {
         setToast(response.message, "error");
+        return;
       }
+
+      const serverUserId =
+        typeof response.data?.id === "number" ? response.data.id : undefined;
+      if (serverUserId != null) {
+        setRegisteredUserId(serverUserId);
+      }
+
+      if (isSocialSignup) {
+        if (isGoogleSignup) consumePendingGoogleAuth();
+        if (isAppleSignup) consumePendingAppleAuth();
+        await finishSignupWithWallet({
+          id: serverUserId,
+          username: username.trim(),
+          mobileNumber: "",
+          email: socialEmail || response.data?.email || "",
+        });
+        return;
+      }
+      setOtpValue("");
+      setCurrentState("set-pin");
+    } catch (error) {
+      setToast(
+        error instanceof Error ? error.message : "Could not create account",
+        "error"
+      );
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
 
   const verifyOtp = async () => {
+    if (verifying) return;
     if (otpValue.length < 6) {
-      setToast("Invalid Otp", "error");
+      setToast("Enter the 6-digit code", "error");
       return;
     }
+    setVerifying(true);
     setLoading(true);
     try {
       const response = await verifyCode(otpValue, username.trim());
-      if (response.status !== false) {
-        setToast("Verification Successfull", "success");
-        await finishSignupWithWallet({
-          id: registeredUserId,
-          username: username.trim(),
-          mobileNumber: contactMethod === "phone" ? mobileNumber : "",
-          phoneE164:
-            contactMethod === "phone"
-              ? toPhoneE164(mobileNumber, [callingCode])
-              : undefined,
-          email: contactMethod === "email" ? email : undefined,
-        });
-      } else {
+      if (response.status === false) {
         setToast(response.message || "Something went wrong", "error");
+        return;
       }
+      setToast("Verification successful", "success");
+      setCurrentState("");
+      await finishSignupWithWallet({
+        id: registeredUserId,
+        username: username.trim(),
+        mobileNumber: contactMethod === "phone" ? mobileNumber : "",
+        phoneE164: contactMethod === "phone" ? phoneE164 : undefined,
+        email: contactMethod === "email" ? email : undefined,
+      });
+    } catch (error) {
+      setToast(
+        error instanceof Error ? error.message : "Verification failed",
+        "error"
+      );
     } finally {
+      setVerifying(false);
       setLoading(false);
     }
+  };
+
+  const resendOtp = async () => {
+    const response = await getCode(
+      contactMethod === "email"
+        ? { email }
+        : { phone_number: phoneE164, country }
+    );
+    if (response.status === false) {
+      setToast(response.message || "Could not send a new code", "error");
+      return;
+    }
+    setToast(
+      contactMethod === "email"
+        ? "A new code is on its way. Check your spam folder if it doesn't arrive."
+        : "A new code is on its way",
+      "success"
+    );
+  };
+
+  const cancelOtp = () => {
+    setCurrentState("");
+    setOtpValue("");
+    router.replace("/auth/register");
   };
 
   return (
@@ -258,19 +323,33 @@ export default function Username() {
           </View>
         ) : null}
 
-        <UsernameField
-          value={username}
-          onChangeText={setUsername}
-          onStatusChange={setUsernameStatus}
-        />
+        {accountReady ? (
+          <CText className={`${authUi.caption} text-center`}>
+            @{accountReady.username} is created. Finish setting up your wallet.
+          </CText>
+        ) : (
+          <UsernameField
+            value={username}
+            onChangeText={setUsername}
+            onStatusChange={setUsernameStatus}
+            contactPhone={phoneE164 || undefined}
+            contactEmail={contactMethod === "email" ? email : undefined}
+          />
+        )}
 
-        <View style={{ opacity: canSignUp ? 1 : 0.45 }}>
+        <View style={{ opacity: canSignUp || accountReady ? 1 : 0.45 }}>
           <Buttons
             buttonType="pressable"
             onPress={() => {
-              if (canSignUp) saveUserToDB();
+              if (canSignUp || accountReady) saveUserToDB();
             }}
-            text={isSocialSignup ? "Create account & wallet" : "Sign up"}
+            text={
+              accountReady
+                ? "Finish wallet setup"
+                : isSocialSignup
+                  ? "Create account & wallet"
+                  : "Sign up"
+            }
             loading={isLoading}
             type="primary"
           />
@@ -281,6 +360,14 @@ export default function Username() {
         open={currentState === "set-pin"}
         verifyOtp={verifyOtp}
         setOtpValue={(text) => setOtpValue(text)}
+        loading={verifying}
+        onResend={resendOtp}
+        onCancel={cancelOtp}
+        hint={
+          contactMethod === "email"
+            ? `We sent a 6-digit code to ${email}. Can't find it? Check your spam or junk folder.`
+            : "Your one time password has been sent to your WhatsApp number"
+        }
       />
     </>
   );

@@ -18,7 +18,7 @@ export default function DashboardOverlayRoot({
       className="flex-1 bg-grey dark:bg-dark"
     >
       <View
-        pointerEvents="box-none"
+        pointerEvents="none"
         style={[StyleSheet.absoluteFillObject, { zIndex: 200 }]}
       >
         {overlay}

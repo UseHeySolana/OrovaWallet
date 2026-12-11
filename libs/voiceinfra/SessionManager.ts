@@ -316,30 +316,26 @@ class SessionManager {
       this.systemInstructions = systemInstructions + sysIns + resumeContext;
     }
 
-    const EPHEMERAL_KEY = await this.getToken({
-      instructions: this.systemInstructions,
-    });
-
-    if (this.isSessionActive || this.peerConnection || this.dataChannel) {
-      console.warn(
-        "Previous session detected – cleaning up before starting a new one."
-      );
-      this.cleanupResources();
-    }
-
     try {
-      const sessionGeneration = ++this.sessionGeneration;
-      if (Platform.OS === "android") {
+      if (useVoiceInput) {
         const granted = await this.requestAudioPermission();
         if (!granted) {
-          throw new Error("Audio permission denied");
-        }
-      } else {
-        const granted = await this.requestAudioPermission();
-        if (!granted) {
-          throw new Error("Audio permission denied");
+          throw new Error("Microphone access is required for voice.");
         }
       }
+
+      const EPHEMERAL_KEY = await this.getToken({
+        instructions: this.systemInstructions,
+      });
+
+      if (this.isSessionActive || this.peerConnection || this.dataChannel) {
+        console.warn(
+          "Previous session detected – cleaning up before starting a new one."
+        );
+        this.cleanupResources();
+      }
+
+      const sessionGeneration = ++this.sessionGeneration;
 
       const peerConnection = new RTCPeerConnection({
         iceServers: [{ urls: "stun:stun.l.google.com:19302" }], // Add STUN server for better connection
@@ -469,11 +465,18 @@ class SessionManager {
   }
 
   private notifyVoiceAssistantUnavailable(error: unknown, useVoiceInput: boolean): void {
+    const message = error instanceof Error ? error.message : "";
+    if (/microphone|audio permission/i.test(message)) {
+      return;
+    }
+
     const now = Date.now();
     if (now - SessionManager.lastVoiceUnavailableToastAt > 10_000) {
       SessionManager.lastVoiceUnavailableToastAt = now;
       AppSettings.getState().setToast(
-        "Voice assistant is not currently available. Please use chat for now.",
+        useVoiceInput
+          ? "Voice assistant is not currently available. Please use chat for now."
+          : "Could not start AI Wallet. Check your connection and try again.",
         "error"
       );
     }

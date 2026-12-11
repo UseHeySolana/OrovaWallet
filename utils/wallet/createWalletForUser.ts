@@ -1,5 +1,10 @@
 import { saveWalletAddress } from "@/utils/request/db";
-import { setWalletSecret } from "@/utils/storage/secureStore";
+import {
+  deleteNamedSecret,
+  getNamedSecret,
+  setNamedSecret,
+  setWalletSecret,
+} from "@/utils/storage/secureStore";
 import AppSettings from "@/utils/store/settingsstore.store";
 import UserItem from "@/utils/store/userstore.store";
 import WalletItem from "@/utils/store/wallet.store";
@@ -10,34 +15,66 @@ export type CreateWalletResult =
   | { success: true; walletAddress: string }
   | { success: false; message: string };
 
-export async function createWalletForUser(
+const inFlight = new Map<string, Promise<CreateWalletResult>>();
+
+/** SecureStore keys may only contain letters, digits, ".", "-" and "_". */
+function pendingPhraseKey(username: string): string {
+  return `pendingWalletPhrase_${username.toLowerCase().replace(/[^a-z0-9._-]/g, "_")}`;
+}
+
+/**
+ * Concurrent calls for the same username share one attempt, and a failed attempt's
+ * phrase is reused on retry — so the device secret always matches the server address.
+ */
+export function createWalletForUser(
   username: string
 ): Promise<CreateWalletResult> {
   const trimmedUsername = username.trim();
   if (!trimmedUsername) {
-    return { success: false, message: "Username is required" };
+    return Promise.resolve({ success: false, message: "Username is required" });
   }
 
-  const phrase = await generateMnemonic();
-  if (!phrase) {
-    return { success: false, message: "Could not generate wallet" };
-  }
+  const key = trimmedUsername.toLowerCase();
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+
+  const attempt = createWalletOnce(trimmedUsername).finally(() => {
+    inFlight.delete(key);
+  });
+  inFlight.set(key, attempt);
+  return attempt;
+}
+
+async function createWalletOnce(username: string): Promise<CreateWalletResult> {
+  const pendingKey = pendingPhraseKey(username);
 
   try {
-    const keypair = await getKeypairFromMnemonic(phrase);
-    await setWalletSecret(phrase);
-    WalletItem.getState().updateKeypair(keypair);
-    WalletItem.getState().updatePassphrase(phrase);
-    await initWallet();
+    let phrase = await getNamedSecret(pendingKey);
+    if (!phrase) {
+      phrase = await generateMnemonic();
+      if (!phrase) {
+        return { success: false, message: "Could not generate wallet" };
+      }
+      await setNamedSecret(pendingKey, phrase);
+    }
 
+    const keypair = await getKeypairFromMnemonic(phrase);
     const walletAddress = keypair.publicKey.toBase58();
-    const response = await saveWalletAddress(walletAddress, trimmedUsername);
+
+    const response = await saveWalletAddress(walletAddress, username);
     if (response.status === false) {
       return {
         success: false,
         message: response.message || "Could not save wallet to your account",
       };
     }
+
+    await setWalletSecret(phrase);
+    await deleteNamedSecret(pendingKey);
+
+    WalletItem.getState().updateKeypair(keypair);
+    WalletItem.getState().updatePassphrase(phrase);
+    await initWallet();
 
     const user = UserItem.getState().user;
     if (user) {
@@ -53,7 +90,7 @@ export async function createWalletForUser(
     try {
       const { createUserWallet } = await import("@/utils/wallet/accountsApi");
       await createUserWallet({
-        username: trimmedUsername,
+        username,
         wallet_type_slug: "solana",
       });
     } catch {

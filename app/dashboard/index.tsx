@@ -230,12 +230,15 @@ export default function Dashboard() {
   };
 
   const startStreamingSession = async () => {
-    if (!sessionManager) return;
     const resumeId =
       typeof convoId === "string" && convoId.trim() ? convoId.trim() : null;
     setResumeConversationId(resumeId);
-    startSession();
     setShowWallet(false);
+    try {
+      await startSession();
+    } catch {
+      // startSession reports the failure itself.
+    }
     // Keep convoId while resuming so the transcript stays visible until
     // SessionManager binds conversationId; clear only for brand-new chats.
     if (!resumeId) {

@@ -94,8 +94,8 @@ export function nationalNumberFromPhone(phone: string): string {
 }
 
 /**
- * Normalize local input: strip a duplicated dial code the user typed in
- * (e.g. country +234 + "2348132532430" → "8132532430").
+ * Normalize local input: strip a duplicated dial code the user typed in, including one
+ * followed by a trunk "0" (e.g. country +234 + "2348132532430" or "+234 0813…" → "8132532430").
  */
 export function normalizeNationalMobileInput(
   rawLocal: string,
@@ -105,12 +105,11 @@ export function normalizeNationalMobileInput(
   let digits = cleanNumber(rawLocal);
   if (!digits) return "";
 
-  if (
-    digits.startsWith(code) &&
-    digits.length > code.length &&
-    isValidNationalMobileNumber(digits.slice(code.length), code)
-  ) {
-    digits = digits.slice(code.length);
+  if (digits.startsWith(code) && digits.length > code.length) {
+    const rest = digits.slice(code.length).replace(/^0/, "");
+    if (isValidNationalMobileNumber(rest, code)) {
+      digits = rest;
+    }
   }
 
   return digits;

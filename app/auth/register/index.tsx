@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import Buttons from "@/components/ButtonComp";
 import { router } from "expo-router";
 import AppSettings from "@/utils/store/settingsstore.store";
@@ -21,6 +21,7 @@ import {
   signInWithGoogleForAuth,
 } from "@/services/google/googleAuth";
 import { isGoogleSignInConfigured } from "@/utils/google/googleConfig";
+import { loginWithApple, loginWithGoogle } from "@/utils/request/db";
 import {
   getAppleSignInErrorMessage,
   isAppleSignInAvailable,
@@ -35,7 +36,7 @@ export default function RegisterContact() {
     useState<CountrySelection>(DEFAULT_COUNTRY);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [appleLoading, setAppleLoading] = useState(false);
-  const [appleEnabled, setAppleEnabled] = useState(false);
+  const [appleEnabled, setAppleEnabled] = useState(Platform.OS === "ios");
 
   const googleEnabled = isGoogleSignInConfigured();
 
@@ -78,10 +79,28 @@ export default function RegisterContact() {
     });
   };
 
+  const resumeAsLogin = (provider: "google" | "apple") => {
+    setToast("You already have an account — signing you in", "success");
+    router.replace({ pathname: "/auth/login", params: { resume: provider } });
+  };
+
   const continueWithGoogle = async () => {
+    if (googleLoading) return;
     setGoogleLoading(true);
     try {
       const session = await signInWithGoogleForAuth();
+      const existing = await loginWithGoogle({
+        google_id_token: session.idToken,
+        google_id: session.id,
+      });
+      if (existing.status !== false) {
+        resumeAsLogin("google");
+        return;
+      }
+      if (!existing.notFound) {
+        setToast(existing.message || "Google sign-in failed", "error");
+        return;
+      }
       router.push({
         pathname: "/auth/username",
         params: {
@@ -97,9 +116,23 @@ export default function RegisterContact() {
   };
 
   const continueWithApple = async () => {
+    if (appleLoading) return;
     setAppleLoading(true);
     try {
       const session = await signInWithAppleForAuth();
+      const existing = await loginWithApple({
+        apple_id_token: session.identityToken,
+        apple_id: session.id,
+        email: session.email || undefined,
+      });
+      if (existing.status !== false) {
+        resumeAsLogin("apple");
+        return;
+      }
+      if (!existing.notFound) {
+        setToast(existing.message || "Apple sign-in failed", "error");
+        return;
+      }
       router.push({
         pathname: "/auth/username",
         params: {
@@ -145,6 +178,7 @@ export default function RegisterContact() {
             <AppleSignInButton
               loading={appleLoading}
               onPress={continueWithApple}
+              accessibilityLabel="Sign up with Apple"
             />
           ) : null}
           {googleEnabled ? (

@@ -17,7 +17,7 @@
         "UIApplicationSupportsIndirectInputEvents": true,
         "NSMicrophoneUsageDescription": "This app uses the microphone for AI voice interactions.",
         "NSCameraUsageDescription": "This app uses the camera for QR code scanning.",
-        "NSPhotoLibraryUsageDescription": "Orova needs access to your photo library so you can set a profile picture (for example, choosing a photo from Camera Roll) and attach screenshots or ID photos when contacting support or completing account verification.",
+        "NSPhotoLibraryUsageDescription": "Orova uses a photo you choose from your library as your profile picture, shown next to your username on the account screen. For example, select a photo of yourself and it replaces the default avatar. The same permission lets you attach a screenshot when you contact support, or an ID photo if you choose to verify an account.",
         "UIBackgroundModes": [
           "audio"
         ],
@@ -133,10 +133,11 @@
         }
       ],
       "expo-apple-authentication",
+      "react-native-cloud-storage",
       [
         "expo-image-picker",
         {
-          "photosPermission": "Orova needs access to your photo library so you can set a profile picture (for example, choosing a photo from Camera Roll) and attach screenshots or ID photos when contacting support or completing account verification."
+          "photosPermission": "Orova uses a photo you choose from your library as your profile picture, shown next to your username on the account screen. For example, select a photo of yourself and it replaces the default avatar. The same permission lets you attach a screenshot when you contact support, or an ID photo if you choose to verify an account."
         }
       ]
     ],

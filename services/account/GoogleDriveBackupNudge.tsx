@@ -17,9 +17,9 @@ import UserItem from "@/utils/store/userstore.store";
 import AppSettings from "@/utils/store/settingsstore.store";
 import { userNeedsDriveBackup } from "@/utils/backup/backupStatus";
 import { useThemeContext } from "@/context/ThemeContext";
-import { useGoogleDriveBackupActions } from "@/hooks/useGoogleDriveBackupActions";
-import PinConfirmModal from "@/components/backup/PinConfirmModal";
-import { isGoogleSignInConfigured } from "@/utils/google/googleConfig";
+import { useWalletBackupActions } from "@/hooks/useWalletBackupActions";
+import WalletBackupModals from "@/components/backup/WalletBackupModals";
+import { BACKUP_PROVIDER_LABEL } from "@/services/backup/walletBackupManager";
 
 const STORAGE_DONT_ASK = "@heysolana/google_drive_backup_nudge_dont_ask";
 const STORAGE_LAST_SHOWN = "@heysolana/google_drive_backup_nudge_last_shown_at";
@@ -32,21 +32,21 @@ const BENEFITS = [
   {
     key: "recover",
     title: "Recover on a new phone",
-    body: "Restore your wallet with Google sign-in and your PIN.",
+    body: "Restore your wallet with your cloud account and backup password.",
     Icon: (color: string) => (
       <MaterialIcons name="security" size={18} color={color} />
     ),
   },
   {
     key: "encrypted",
-    title: "Encrypted backup",
-    body: "Your secret phrase is encrypted before it leaves your device.",
+    title: "Password-encrypted backup",
+    body: "Your secret phrase is encrypted with your backup password before it leaves your device.",
     Icon: (color: string) => <Feather name="lock" size={17} color={color} />,
   },
   {
     key: "cloud",
-    title: "Private Google Drive storage",
-    body: "Stored in your app data folder — only you can access it.",
+    title: "Private cloud storage",
+    body: "Stored in a hidden app folder in your iCloud or Google Drive.",
     Icon: (color: string) => (
       <Ionicons name="cloud-upload-outline" size={18} color={color} />
     ),
@@ -137,13 +137,10 @@ export function GoogleDriveBackupNudge() {
   const [needsBackup, setNeedsBackup] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
-  const {
-    startBackup,
-    closePinModal,
-    confirmPin,
-    pinModalMode,
-    loadingAction,
-  } = useGoogleDriveBackupActions();
+  const backupActions = useWalletBackupActions();
+  const { startBackup, availableProviders } = backupActions;
+  const primaryProvider = availableProviders[0];
+  const secondaryProvider = availableProviders[1];
 
   const colors = {
     card: isDarkMode ? "#131313" : "#FFFFFF",
@@ -159,7 +156,7 @@ export function GoogleDriveBackupNudge() {
 
   const evaluate = useCallback(async () => {
     if (!mountedRef.current) return;
-    if (!isGoogleSignInConfigured()) {
+    if (!primaryProvider) {
       setVisible(false);
       setNeedsBackup(false);
       return;
@@ -190,7 +187,7 @@ export function GoogleDriveBackupNudge() {
       setPromptWalletBackup(false);
     }
     setVisible(true);
-  }, [pathname, pin.length, promptWalletBackup, setPromptWalletBackup, user]);
+  }, [pathname, pin.length, primaryProvider, promptWalletBackup, setPromptWalletBackup, user]);
 
   const scheduleShow = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -230,13 +227,17 @@ export function GoogleDriveBackupNudge() {
     close();
   }, [close]);
 
-  const onBackUpNow = useCallback(async () => {
-    await markNudgeShown();
-    close();
-    startBackup();
-  }, [close, startBackup]);
+  const onBackUpNow = useCallback(
+    async (provider = primaryProvider) => {
+      if (!provider) return;
+      await markNudgeShown();
+      close();
+      startBackup(provider);
+    },
+    [close, primaryProvider, startBackup]
+  );
 
-  if (!isGoogleSignInConfigured()) {
+  if (!primaryProvider) {
     return null;
   }
 
@@ -299,14 +300,14 @@ export function GoogleDriveBackupNudge() {
                     style={{ fontFamily: "bold", color: colors.headline }}
                     className="text-center text-[1.35rem] leading-8"
                   >
-                    Back up to Google Drive
+                    Back up your wallet
                   </CText>
                   <CText
                     style={{ color: colors.muted }}
                     className="text-center text-[0.9rem] leading-5 mt-2"
                   >
-                    Secure your wallet with an encrypted Google Drive backup. Restore anytime
-                    with your Google account and PIN.
+                    Secure your wallet with an encrypted backup. Restore anytime with your
+                    cloud account and backup password.
                   </CText>
                 </View>
 
@@ -326,14 +327,25 @@ export function GoogleDriveBackupNudge() {
                 </View>
 
                 <Pressable
-                  onPress={onBackUpNow}
+                  onPress={() => onBackUpNow(primaryProvider)}
                   className="rounded-full bg-purple py-4 flex-row items-center justify-center gap-x-2 active:opacity-90"
                 >
                   <CText className="text-white text-[1rem]" style={{ fontFamily: "bold" }}>
-                    Back up now
+                    Back up to {BACKUP_PROVIDER_LABEL[primaryProvider]}
                   </CText>
                   <Feather name="arrow-right" size={18} color="#ffffff" />
                 </Pressable>
+
+                {secondaryProvider ? (
+                  <Pressable
+                    onPress={() => onBackUpNow(secondaryProvider)}
+                    className="mt-3 rounded-full py-3 items-center justify-center"
+                  >
+                    <CText className="text-purple text-[0.95rem]" style={{ fontFamily: "md" }}>
+                      Use {BACKUP_PROVIDER_LABEL[secondaryProvider]} instead
+                    </CText>
+                  </Pressable>
+                ) : null}
 
                 <View className="flex-row items-center justify-center mt-5 gap-x-4">
                   <Pressable onPress={onNotNow} className="py-2">
@@ -361,15 +373,7 @@ export function GoogleDriveBackupNudge() {
       </Modal>
       ) : null}
 
-      <PinConfirmModal
-        visible={pinModalMode === "backup"}
-        title="Confirm your PIN"
-        subtitle="Enter your app PIN to encrypt the backup before uploading to Google Drive."
-        confirmLabel="Back up now"
-        loading={loadingAction}
-        onClose={closePinModal}
-        onConfirm={confirmPin}
-      />
+      <WalletBackupModals actions={backupActions} />
     </>
   );
 }

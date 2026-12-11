@@ -18,14 +18,18 @@ interface AddContactSheetTypes {
     setToast: (message: string, type: 'error' | 'success' | 'info') => void;
     data: any;
 }
-const AddContactSheet = ({
-    open,
+/** Mounts the sheet only while open, so its hooks and state start fresh each time. */
+const AddContactSheet = (props: AddContactSheetTypes) => {
+    if (!props.open) return null;
+    return <AddContactSheetContent {...props} />;
+};
+
+const AddContactSheetContent = ({
     setOpen,
     setToast,
     data,
 }: AddContactSheetTypes) => {
     const { isDarkMode } = useThemeContext();
-    if (!open) return null;
 
 
     const [importContactModal, setImportContactModal] = useState(false);
