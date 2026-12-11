@@ -15,7 +15,8 @@ import { createWalletForUser } from "@/utils/wallet/createWalletForUser";
 import AppSettings from "@/utils/store/settingsstore.store";
 import WalletItem from "@/utils/store/wallet.store";
 import { saveWalletAddress } from "@/utils/request/db";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
+import ReplaceWalletSheet from "@/components/Sheets/ReplaceWalletSheet";
 import UserItem from "@/utils/store/userstore.store";
 import { pasteItem } from "@/utils/functions";
 import { setWalletSecret } from "@/utils/storage/secureStore";
@@ -23,6 +24,12 @@ import { setWalletSecret } from "@/utils/storage/secureStore";
 import { useThemeContext } from "@/context/ThemeContext";
 import IconLibrary from "@/utils/icons";
 import { useKeyboard } from "@/context/KeyboardContext";
+
+const shortAddress = (address?: string) => {
+  const value = address?.trim() || "";
+  return value.length > 10 ? `${value.slice(0, 4)}…${value.slice(-4)}` : value;
+};
+
 /**
   * What should be done here
   * 1. Notify what the secret phrase is for.
@@ -113,6 +120,12 @@ export default function ImportPhrase({ navigation }: any) {
       setLoading(false);
     }
   };
+
+  const hasServerWallet = Boolean(user?.wallet_address?.trim());
+  const { startFresh } = useLocalSearchParams<{ startFresh?: string }>();
+  const [replaceOpen, setReplaceOpen] = useState(
+    startFresh === "1" && hasServerWallet
+  );
 
   const createNewWallet = async () => {
     if (!user?.username) {
@@ -222,18 +235,44 @@ export default function ImportPhrase({ navigation }: any) {
                 text="Done"
               />
             )}
-            <Buttons
-              buttonType="feedback"
-              type="secondary"
-              onPress={() => {
-                Keyboard.dismiss();
-                return createNewWallet();
-              }}
-              text="Create a new wallet instead"
-            />
+            {hasServerWallet ? (
+              <>
+                <CText className="text-center text-sm text-gray-500 dark:text-gray-400 px-2">
+                  This account already has a wallet ({shortAddress(user?.wallet_address)}).
+                  Enter that wallet&apos;s secret phrase to restore it.
+                </CText>
+                <Buttons
+                  buttonType="feedback"
+                  type="secondary"
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setReplaceOpen(true);
+                  }}
+                  text="Lost your phrase? Start fresh"
+                />
+              </>
+            ) : (
+              <Buttons
+                buttonType="feedback"
+                type="secondary"
+                onPress={() => {
+                  Keyboard.dismiss();
+                  return createNewWallet();
+                }}
+                text="Create a new wallet instead"
+              />
+            )}
           </View>
         </View>
       </View>
+      <ReplaceWalletSheet
+        open={replaceOpen}
+        onClose={() => setReplaceOpen(false)}
+        onReplaced={() => {
+          setReplaceOpen(false);
+          router.replace("/dashboard");
+        }}
+      />
     </KeyboardAvoidingView>
   );
 }

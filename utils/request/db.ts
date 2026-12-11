@@ -329,6 +329,36 @@ const saveWalletAddress = async (walletAddress: string, username: string) => {
   }
 };
 
+/** Lost-phrase recovery: swaps the account's wallet after a fresh one-time code. */
+const replaceWalletAddress = async (
+  walletAddress: string,
+  username: string,
+  verificationCode: string
+) => {
+  try {
+    const response = await request.postJson(
+      {
+        wallet_address: walletAddress,
+        username,
+        verification_code: verificationCode,
+        confirm: "REPLACE",
+      },
+      "/v2/replace-walletaddress"
+    );
+    const result = await readJson(response);
+    if (!response.ok) {
+      return {
+        status: false as const,
+        message: result?.message || "Could not replace your wallet",
+        httpStatus: response.status,
+      };
+    }
+    return { status: true as const, data: result };
+  } catch (err) {
+    return { status: false as const, message: networkErrorMessage(err), httpStatus: 0 };
+  }
+};
+
 const requestAccountDeletion = async (payload: {
   username: string;
   wallet_address?: string;
@@ -713,6 +743,7 @@ export {
   requestAccountDeletion,
   getTransactionHistory,
   registerUser,
+  replaceWalletAddress,
   checkUsernameAvailability,
   fetchData,
   addDataToFirestore,

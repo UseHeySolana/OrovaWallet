@@ -6,7 +6,9 @@ import { useThemeContext } from "@/context/ThemeContext";
 import IconLibrary from "@/utils/icons";
 import AppSettings from "@/utils/store/settingsstore.store";
 import { Stack } from "expo-router";
-import { Pressable, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import { PortalHost } from "@gorhom/portal";
+import { APP_OVERLAY_HOST } from "@/components/CustomItems/AppOverlay";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppLoadingOverlay } from "@/components/skeletons";
@@ -101,6 +103,9 @@ export default function StackView() {
             contentStyle: { flex: 1 },
           }}
         />
+        <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+          <PortalHost name={APP_OVERLAY_HOST} />
+        </View>
         {toast.show && <ToastModal type={toast.type} message={toast.message} />}
         {isLoading && <AppLoadingOverlay />}
         <ConfirmActionSheetGlobal />

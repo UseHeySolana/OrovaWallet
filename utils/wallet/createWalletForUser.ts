@@ -1,4 +1,4 @@
-import { saveWalletAddress } from "@/utils/request/db";
+import { replaceWalletAddress, saveWalletAddress } from "@/utils/request/db";
 import {
   deleteNamedSecret,
   getNamedSecret,
@@ -27,7 +27,8 @@ function pendingPhraseKey(username: string): string {
  * phrase is reused on retry — so the device secret always matches the server address.
  */
 export function createWalletForUser(
-  username: string
+  username: string,
+  options: { replaceWithCode?: string } = {}
 ): Promise<CreateWalletResult> {
   const trimmedUsername = username.trim();
   if (!trimmedUsername) {
@@ -38,14 +39,17 @@ export function createWalletForUser(
   const existing = inFlight.get(key);
   if (existing) return existing;
 
-  const attempt = createWalletOnce(trimmedUsername).finally(() => {
+  const attempt = createWalletOnce(trimmedUsername, options.replaceWithCode).finally(() => {
     inFlight.delete(key);
   });
   inFlight.set(key, attempt);
   return attempt;
 }
 
-async function createWalletOnce(username: string): Promise<CreateWalletResult> {
+async function createWalletOnce(
+  username: string,
+  replaceWithCode?: string
+): Promise<CreateWalletResult> {
   const pendingKey = pendingPhraseKey(username);
 
   try {
@@ -61,7 +65,9 @@ async function createWalletOnce(username: string): Promise<CreateWalletResult> {
     const keypair = await getKeypairFromMnemonic(phrase);
     const walletAddress = keypair.publicKey.toBase58();
 
-    const response = await saveWalletAddress(walletAddress, username);
+    const response = replaceWithCode
+      ? await replaceWalletAddress(walletAddress, username, replaceWithCode)
+      : await saveWalletAddress(walletAddress, username);
     if (response.status === false) {
       return {
         success: false,

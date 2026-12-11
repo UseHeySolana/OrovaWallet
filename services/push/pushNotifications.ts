@@ -168,11 +168,15 @@ export function canRegisterPushForUser(
   return pushRegistrationIdentityKey({ user }) != null;
 }
 
+export function serverPushAvailable(): boolean {
+  // TODO: re-enable once iOS push registration is fixed on the backend.
+  return Platform.OS !== "ios";
+}
+
 export async function registerPushTokenWithBackend(
   params: RegisterPushTokenParams = {}
 ): Promise<boolean> {
-  // TODO: re-enable once iOS push registration is fixed on the backend.
-  if (Platform.OS === "ios") {
+  if (!serverPushAvailable()) {
     return false;
   }
 

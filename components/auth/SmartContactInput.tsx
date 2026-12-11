@@ -5,6 +5,7 @@ import CText from "@/components/TextComp";
 import { useThemeContext } from "@/context/ThemeContext";
 import IconLibrary from "@/utils/icons";
 import { authUi } from "@/components/auth/authUi";
+import { AppOverlay } from "@/components/CustomItems/AppOverlay";
 import {
   CountrySelection,
   detectSmartContactMode,
@@ -120,12 +121,14 @@ export default function SmartContactInput({
         </View>
       </View>
 
-      <CountryPickerModal
-        isVisible={isVisible}
-        onClose={() => setIsVisible(false)}
-        //@ts-ignore
-        onSelect={(country) => handleCountrySelect(country)}
-      />
+      <AppOverlay>
+        <CountryPickerModal
+          isVisible={isVisible}
+          onClose={() => setIsVisible(false)}
+          //@ts-ignore
+          onSelect={(country) => handleCountrySelect(country)}
+        />
+      </AppOverlay>
     </>
   );
 }

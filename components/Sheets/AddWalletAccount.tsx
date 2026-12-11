@@ -151,8 +151,7 @@ export default function AddWalletAccount({ open, onClose }: Props) {
             <ScrollView className="flex-1">
               {options.length === 0 ? (
                 <CText className="text-center text-gray-500 py-8">
-                  No additional wallet types are active yet. Ask an admin to
-                  activate NGN or Stellar in Wallet types.
+                  No other account types are available yet. Check back soon.
                 </CText>
               ) : (
                 options.map((item) => (

@@ -1,3 +1,4 @@
+import * as Notifications from "expo-notifications";
 import React, { useEffect, useState } from "react";
 import {
   Pressable,
@@ -20,6 +21,7 @@ import { useThemeContext } from "@/context/ThemeContext";
 import {
   deactivatePushTokenOnBackend,
   registerPushTokenWithBackend,
+  serverPushAvailable,
 } from "@/services/push/pushNotifications";
 import { PushNotificationDevTools } from "@/services/push/PushNotificationDevTools";
 import { userNeedsDriveBackup } from "@/utils/backup/backupStatus";
@@ -163,6 +165,27 @@ export default function Settings() {
   const { isDarkMode, toggleTheme } = useThemeContext();
   const { setLoading, notifications, updateNotifications, setToast } = AppSettings();
   const { user, userWallet, logout } = UserItem();
+
+  const setNotificationsEnabled = (enabled: boolean) => {
+    updateNotifications(enabled);
+    if (!enabled) {
+      void deactivatePushTokenOnBackend();
+      return;
+    }
+    // On-device wallet and price alerts still work where server push is unavailable.
+    if (!serverPushAvailable()) return;
+    void registerPushTokenWithBackend({ user }).then(async (ok) => {
+      if (ok) return;
+      const { status } = await Notifications.getPermissionsAsync();
+      setToast(
+        status === "granted"
+          ? "We couldn't turn on notifications right now. Please try again in a moment."
+          : "Allow notifications for HeySolana in your phone's Settings, then try again.",
+        "error"
+      );
+      updateNotifications(false);
+    });
+  };
   const [showDriveBackupBanner, setShowDriveBackupBanner] = useState(false);
 
   useEffect(() => {
@@ -331,22 +354,7 @@ export default function Settings() {
                         ios_backgroundColor="#3e3e3e"
                         onValueChange={(enabled) => {
                           if (item.toggleFor === "notifications") {
-                            updateNotifications(enabled);
-                            if (enabled) {
-                              void registerPushTokenWithBackend({
-                                user,
-                              }).then((ok) => {
-                                if (!ok) {
-                                  setToast(
-                                    "Could not enable push. Check system notification permission and EXPO_PUBLIC_API_URL.",
-                                    "error"
-                                  );
-                                  updateNotifications(false);
-                                }
-                              });
-                            } else {
-                              void deactivatePushTokenOnBackend();
-                            }
+                            setNotificationsEnabled(enabled);
                             return;
                           }
                           toggleTheme(enabled ? "dark" : "light");
@@ -412,22 +420,7 @@ export default function Settings() {
                         ios_backgroundColor="#3e3e3e"
                         onValueChange={(enabled) => {
                           if (item.toggleFor === "notifications") {
-                            updateNotifications(enabled);
-                            if (enabled) {
-                              void registerPushTokenWithBackend({
-                                user,
-                              }).then((ok) => {
-                                if (!ok) {
-                                  setToast(
-                                    "Could not enable push. Check system notification permission and EXPO_PUBLIC_API_URL.",
-                                    "error"
-                                  );
-                                  updateNotifications(false);
-                                }
-                              });
-                            } else {
-                              void deactivatePushTokenOnBackend();
-                            }
+                            setNotificationsEnabled(enabled);
                             return;
                           }
                           toggleTheme(enabled ? "dark" : "light");
@@ -493,22 +486,7 @@ export default function Settings() {
                         ios_backgroundColor="#3e3e3e"
                         onValueChange={(enabled) => {
                           if (item.toggleFor === "notifications") {
-                            updateNotifications(enabled);
-                            if (enabled) {
-                              void registerPushTokenWithBackend({
-                                user,
-                              }).then((ok) => {
-                                if (!ok) {
-                                  setToast(
-                                    "Could not enable push. Check system notification permission and EXPO_PUBLIC_API_URL.",
-                                    "error"
-                                  );
-                                  updateNotifications(false);
-                                }
-                              });
-                            } else {
-                              void deactivatePushTokenOnBackend();
-                            }
+                            setNotificationsEnabled(enabled);
                             return;
                           }
                           toggleTheme(enabled ? "dark" : "light");

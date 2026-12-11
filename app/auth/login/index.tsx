@@ -554,6 +554,12 @@ export default function Login() {
       return;
     }
 
+    // The server keeps an existing wallet unless the owner confirms a lost-phrase reset.
+    if (!accountMissingServerWallet(user?.wallet_address)) {
+      router.push({ pathname: "/auth/importphrase", params: { startFresh: "1" } });
+      return;
+    }
+
     setCurrentState("");
     setLoading(true);
     try {
